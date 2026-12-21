@@ -101,6 +101,7 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:TAG
           $assets = @(Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -File | ForEach-Object { $_.FullName })
@@ -120,5 +121,3 @@ jobs:
             Write-Output "Удаляем черновик $id"
             gh api -X DELETE "repos/$env:GITHUB_REPOSITORY/releases/$id"
           }
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
