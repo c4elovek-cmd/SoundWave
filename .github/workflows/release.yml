@@ -33,7 +33,7 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Сборка и упаковка
-        run: npm run package
+        run: npm run package -- --publish never
         env:
           # Подпись не настроена — не ищем сертификаты на машине.
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
