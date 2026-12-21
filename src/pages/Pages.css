@@ -142,6 +142,20 @@
   color: var(--text-disabled);
 }
 
+/* Подсказка «открыли по ссылке» в поиске */
+.search-link-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
 .search-tabs {
   display: flex;
   gap: 8px;

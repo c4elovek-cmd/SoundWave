@@ -7,7 +7,10 @@
 mod agent_api;
 mod config;
 pub mod corners;
+mod net;
 pub mod discord;
+#[cfg(windows)]
+pub mod ducking;
 pub mod fonts;
 pub mod lyrics;
 pub mod lyrics_formats;
@@ -73,7 +76,11 @@ async fn sc_write(
 ) -> Result<Value, String> {
     let method = Method::from_bytes(method.to_uppercase().as_bytes())
         .map_err(|_| format!("неизвестный метод {method}"))?;
+    if !matches!(method, Method::POST | Method::PUT | Method::DELETE) {
+        return Err("Метод не поддерживается для записи".to_string());
+    }
 
+    soundcloud::validate_api_path(&path)?;
     let mut url = if path.starts_with("http") {
         reqwest::Url::parse(&path).map_err(|e| e.to_string())?
     } else {
@@ -84,6 +91,7 @@ async fn sc_write(
         ))
         .map_err(|e| e.to_string())?
     };
+    soundcloud::validate_api_url(&url)?;
 
     {
         let client_id = state.sc.client_id().await?;
@@ -168,26 +176,40 @@ async fn toggle_like(
 
 // --- Настройки -------------------------------------------------------------
 
-/// Все настройки приложения.
+/// Публичные настройки приложения.
+///
+/// Секреты (`scCookies`, `agentApiToken`, `proxyUrl`) и служебные пути
+/// наружу не отдаём: рендереру достаточно темы, громкости и версии.
 #[tauri::command]
 fn get_config(app: tauri::AppHandle) -> Value {
-    let mut config = config::load();
+    let config = config::load();
+    let pick = |key: &str| config.get(key).cloned().unwrap_or(Value::Null);
 
-    if let Some(obj) = config.as_object_mut() {
-        obj.insert("loggedIn".to_string(), Value::Bool(false));
-        obj.insert(
-            "version".to_string(),
-            Value::String(app.package_info().version.to_string()),
-        );
-    }
-
-    config
+    serde_json::json!({
+        "theme": pick("theme"),
+        "baseTheme": pick("baseTheme"),
+        "volume": pick("volume"),
+        "loggedIn": false,
+        "version": app.package_info().version.to_string(),
+    })
 }
 
-/// Меняет один параметр настроек.
+/// Меняет один безопасный параметр настроек.
+///
+/// Секреты и сетевые/служебные ключи сюда не пишутся: для них есть
+/// отдельные команды с проверками.
 #[tauri::command]
 fn set_config_value(key: String, value: Value) -> Result<(), String> {
-    config::set_value(&key, value)
+    match key.as_str() {
+        "theme" | "baseTheme" if value.is_string() => config::set_value(&key, value),
+        "volume" if value.as_f64().is_some() => config::set_value(&key, value),
+        "closeToTray" | "soundpadHotkeys" | "agentApiEnabled" | "actionLog"
+            if value.is_boolean() =>
+        {
+            config::set_value(&key, value)
+        }
+        _ => Err(format!("Ключ настройки «{key}» недоступен для записи")),
+    }
 }
 
 /// Тема оформления.
@@ -212,8 +234,16 @@ fn set_volume(volume: f64) -> Result<bool, String> {
 fn open_external(app: tauri::AppHandle, url: String) -> Result<bool, String> {
     use tauri_plugin_opener::OpenerExt;
 
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "Некорректная ссылка".to_string())?;
+    let is_https = parsed.scheme() == "https";
+    let is_local_http = parsed.scheme() == "http"
+        && matches!(parsed.host_str(), Some("127.0.0.1") | Some("localhost"));
+    if !is_https && !is_local_http {
+        return Err("Разрешены только https-ссылки и локальный http".to_string());
+    }
+
     app.opener()
-        .open_url(url, None::<&str>)
+        .open_url(parsed.to_string(), None::<&str>)
         .map_err(|e| e.to_string())?;
     Ok(true)
 }
@@ -344,12 +374,8 @@ fn login_helpers_script(origin: &str) -> String {
     close.style.cssText =
       "background:#1a1a1a;color:#bbb;border:1px solid #3a3a3a;border-radius:10px;padding:9px 12px;cursor:pointer;font:12px system-ui";
     close.addEventListener("click", function () {{
-      try {{
-        if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {{
-          window.__TAURI_INTERNALS__.invoke("close_login_window");
-          return;
-        }}
-      }} catch (e) {{}}
+      // Никакого Tauri IPC со страницы SoundCloud: возвращаемся в окно
+      // входа приложения обычной навигацией.
       window.location.href = APP_ORIGIN + "/index.html#/auth";
     }});
 
@@ -401,6 +427,18 @@ fn auth_route_script(origin: &str, route: &str) -> String {
 }
 
 /// Создаёт окно входа (или приводит его в порядок) и возвращает его.
+/// Аргументы WebView2 для всех окон приложения.
+///
+/// Chromium по умолчанию «замораживает» таймеры и отрисовку у скрытого или
+/// свёрнутого окна: в трей-режиме музыка вставала, а интерфейс переставал
+/// отвечать агентскому API. Остальные флаги штатные для Tauri: отключают
+/// служебные меню WebView2 и SmartScreen.
+///
+/// Строка должна совпадать с `additionalBrowserArgs` главного окна в
+/// `tauri.conf.json`: WebView2 требует одинаковые настройки для одного каталога
+/// данных.
+const WEBVIEW_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
+
 fn ensure_auth_window(app: &AppHandle, route: &str) -> Result<tauri::WebviewWindow, String> {
     if let Some(win) = app.get_webview_window(AUTH_WINDOW) {
         let _ = win.show();
@@ -418,6 +456,7 @@ fn ensure_auth_window(app: &AppHandle, route: &str) -> Result<tauri::WebviewWind
     WebviewWindowBuilder::new(app, AUTH_WINDOW, WebviewUrl::App("index.html".into()))
         .title("Вход в SoundCloud")
         .inner_size(520.0, 700.0)
+        .additional_browser_args(WEBVIEW_BROWSER_ARGS)
         .initialization_script(&script)
         .build()
         .map_err(|e| e.to_string())
@@ -451,7 +490,9 @@ fn finish_login(app: &AppHandle, pairs: &[session::CookiePair]) -> Result<(), St
     let _ = config::set_value("scCookies", Value::String(header.clone()));
     let _ = config::set_value("loggedIn", Value::Bool(true));
 
-    let _ = app.emit("auth-success", header);
+    // Только главному окну: окно входа может находиться на soundcloud.com,
+    // и удалённой странице незачем видеть cookie сессии.
+    let _ = app.emit_to("main", "auth-success", header);
     Ok(())
 }
 
@@ -700,8 +741,141 @@ fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
 
 /// Текст песни: Genius, при неудаче — LRCLIB.
 #[tauri::command]
-async fn get_lyrics(title: String, artist: String, description: String, duration: Option<f64>) -> Value {
-    let result = lyrics::get_lyrics(&title, &artist, &description, duration.unwrap_or(0.0)).await;
+async fn get_lyrics(
+    app: AppHandle,
+    title: String,
+    artist: String,
+    description: String,
+    duration: Option<f64>,
+) -> Value {
+    let fallback_app = app.clone();
+    let result = lyrics::get_lyrics_with_fallback(
+        &title,
+        &artist,
+        &description,
+        duration.unwrap_or(0.0),
+        Some(Box::new(move |url: String, page_title: String| {
+            let app = fallback_app.clone();
+            Box::pin(async move {
+                fetch_genius_via_webview(&app, &url)
+                    .await
+                    .map(|html| lyrics::parse_genius_page(&html, &url, &page_title))
+            }) as std::pin::Pin<
+                Box<dyn std::future::Future<Output = Option<lyrics::PlainLyrics>> + Send>,
+            >
+        }) as lyrics::GeniusPageFallback),
+    )
+    .await;
+    serde_json::to_value(result).unwrap_or(Value::Null)
+}
+
+/// Сброс кэша текстов и таймингов: следующая загрузка пойдёт в сеть.
+///
+/// Кнопка «Попробовать снова» должна действительно искать заново — иначе
+/// запомненное «текст не найден» живёт своей жизнью и повтор ничего не меняет.
+#[tauri::command]
+fn clear_lyrics_cache() -> bool {
+    lyrics::clear_caches();
+    true
+}
+
+/// Окно WebView2 одно на приложение: параллельные загрузки сериализуем,
+/// чтобы они не закрывали окно друг друга.
+static GENIUS_FETCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Загружает страницу Genius во встроенном браузере (WebView2).
+///
+/// Cloudflare на genius.com отдаёт JS-челлендж: обычный HTTP-клиент получает
+/// заглушку «проверьте, что вы человек». Настоящий движок проходит проверку
+/// сам. Текст забираем из DOM скрытого окна и передаём через его заголовок.
+async fn fetch_genius_via_webview(app: &AppHandle, url: &str) -> Option<String> {
+    use base64::Engine as _;
+
+    if !lyrics::is_genius_url(url) {
+        return None;
+    }
+    let Ok(parsed) = url.parse() else {
+        return None;
+    };
+    let _guard = GENIUS_FETCH_LOCK.lock().await;
+    let label = "genius-fetch";
+
+    if let Some(existing) = app.get_webview_window(label) {
+        let _ = existing.close();
+    }
+
+    // Ждём появления текста до ~40 секунд: челлендж Cloudflare в WebView2
+    // обычно решается за секунды, но на медленной сети бывает дольше.
+    let script = r#"
+      (() => {
+        const finish = (html) => {
+          try {
+            document.title = 'SWLYR:' + btoa(unescape(encodeURIComponent(html)));
+          } catch (_) {
+            document.title = 'SWERR';
+          }
+        };
+        let tries = 0;
+        const tick = () => {
+          const nodes = document.querySelectorAll('[data-lyrics-container="true"]');
+          if (nodes.length) {
+            // Передаём сами контейнеры: парсер Rust узнаёт их по
+            // data-lyrics-container и корректно убирает служебную разметку.
+            finish(Array.from(nodes).map((n) => n.outerHTML).join(''));
+            return;
+          }
+          if (++tries > 80) { document.title = 'SWERR'; return; }
+          setTimeout(tick, 500);
+        };
+        setTimeout(tick, 700);
+      })();
+    "#;
+
+    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::External(parsed))
+        .title("")
+        .visible(false)
+        .skip_taskbar(true)
+        .additional_browser_args(WEBVIEW_BROWSER_ARGS)
+        .initialization_script(script)
+        .build()
+        .ok()?;
+
+    for _ in 0..110 {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let title = window.title().unwrap_or_default();
+        if let Some(data) = title.strip_prefix("SWLYR:") {
+            let _ = window.close();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .ok()?;
+            return Some(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        if title == "SWERR" {
+            break;
+        }
+    }
+
+    let _ = window.close();
+    None
+}
+
+/// Текст песни по прямой ссылке на Genius (ручная привязка перезалива).
+#[tauri::command]
+async fn get_lyrics_from_url(app: AppHandle, url: String, title: String) -> Value {
+    let mut result = lyrics::get_lyrics_from_url(&url, &title).await;
+
+    // Cloudflare не пустил обычный запрос — берём страницу через WebView2.
+    // Только для проверенной ссылки Genius: чужой адрес в скрытое окно
+    // не открываем даже при ошибке валидации выше.
+    if !result.found && lyrics::is_genius_url(&url) {
+        if let Some(html) = fetch_genius_via_webview(&app, &url).await {
+            let from_page = lyrics::parse_genius_page(&html, &url, &title);
+            if from_page.found {
+                result = from_page;
+            }
+        }
+    }
+
     serde_json::to_value(result).unwrap_or(Value::Null)
 }
 
@@ -966,6 +1140,178 @@ fn focus_main_window(app: AppHandle) {
     }
 }
 
+// --- Значок приложения -----------------------------------------------------
+
+/// Расширения, которые Tauri умеет читать как значок окна и трея.
+/// Другие форматы (jpg, webp) не подходят: окно и трей принимают только
+/// растровые данные, а PNG и ICO разбирает включённая поддержка `image`.
+const ICON_EXTENSIONS: [&str; 2] = ["png", "ico"];
+
+/// Предел размера файла значка. Значок в трее крошечный, а предпросмотр
+/// уходит в интерфейс data-URL — лишние мегабайты base64 там не нужны.
+const ICON_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Сохранённый пользователем значок из папки данных, если он ещё на месте.
+fn custom_icon_file() -> Option<std::path::PathBuf> {
+    let name = config::load()
+        .get("appIcon")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    // Только собственное имя файла значка: путь из конфига не доверяем.
+    if !matches!(name.as_str(), "app-icon.png" | "app-icon.ico") {
+        return None;
+    }
+
+    let path = config::data_dir().join(name);
+    path.is_file().then_some(path)
+}
+
+/// Убирает прежние копии значка из папки данных, оставляя `keep`.
+fn remove_icon_files(keep: Option<&std::path::Path>) {
+    let Ok(entries) = std::fs::read_dir(config::data_dir()) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if !name.starts_with("app-icon.") {
+            continue;
+        }
+        if keep.is_some_and(|keep| keep == entry.path().as_path()) {
+            continue;
+        }
+        let _ = std::fs::remove_file(entry.path());
+    }
+}
+
+/// Ставит значок окну и трею. `None` — вернуть стандартный.
+fn apply_app_icon(app: &AppHandle, icon: Option<&std::path::Path>) -> Result<(), String> {
+    let image = match icon {
+        Some(path) => tauri::image::Image::from_path(path)
+            .map_err(|e| format!("Не удалось прочитать значок: {e}"))?,
+        None => app
+            .default_window_icon()
+            .cloned()
+            .ok_or_else(|| "У сборки нет стандартного значка".to_string())?,
+    };
+
+    if let Some(win) = app.get_webview_window("main") {
+        win.set_icon(image.clone())
+            .map_err(|e| format!("Не удалось поставить значок окну: {e}"))?;
+    }
+
+    if let Some(tray) = app.tray_by_id("soundwave") {
+        tray.set_icon(Some(image))
+            .map_err(|e| format!("Не удалось поставить значок в трей: {e}"))?;
+    }
+
+    Ok(())
+}
+
+/// Описание значка для интерфейса: путь, признак «свой» и предпросмотр.
+fn icon_payload(path: Option<&std::path::Path>) -> Value {
+    let Some(path) = path else {
+        return serde_json::json!({ "path": "", "custom": false, "preview": "" });
+    };
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let preview = if size > 0 && size <= ICON_MAX_BYTES {
+        std::fs::read(path)
+            .ok()
+            .map(|data| {
+                let mime = if ext == "ico" {
+                    "image/x-icon"
+                } else {
+                    "image/png"
+                };
+                format!("data:{mime};base64,{}", fonts::base64_encode(&data))
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    serde_json::json!({
+        "path": path.to_string_lossy(),
+        "custom": true,
+        "preview": preview,
+    })
+}
+
+/// Текущий значок приложения: свой из папки данных или стандартный.
+#[tauri::command]
+fn get_app_icon() -> Value {
+    icon_payload(custom_icon_file().as_deref())
+}
+
+/// Диалог выбора значка: копия в папку данных и сразу применение.
+#[tauri::command]
+async fn pick_app_icon(app: AppHandle) -> Result<Option<Value>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+
+    app.dialog()
+        .file()
+        .set_title("Выбери значок приложения")
+        .add_filter("Значки", &ICON_EXTENSIONS)
+        .pick_file(move |path| {
+            let _ = sender.send(path);
+        });
+
+    let Some(path) = receiver.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = path
+        .into_path()
+        .map_err(|e| format!("Не удалось прочитать путь: {e}"))?;
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    if !ICON_EXTENSIONS.contains(&ext.as_str()) {
+        return Err("Нужен файл PNG или ICO".to_string());
+    }
+
+    // Проверяем до копирования: битый файл не должен попасть в настройки.
+    tauri::image::Image::from_path(&path)
+        .map_err(|_| "Не удалось прочитать значок: нужен PNG или ICO".to_string())?;
+
+    let dir = config::data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку данных: {e}"))?;
+
+    let target = dir.join(format!("app-icon.{ext}"));
+    std::fs::copy(&path, &target).map_err(|e| format!("Не удалось скопировать значок: {e}"))?;
+    remove_icon_files(Some(&target));
+
+    apply_app_icon(&app, Some(&target))?;
+    config::set_value("appIcon", Value::String(format!("app-icon.{ext}")))?;
+
+    Ok(Some(icon_payload(Some(&target))))
+}
+
+/// Возвращает стандартный значок: файл и настройка удаляются.
+#[tauri::command]
+fn reset_app_icon(app: AppHandle) -> Result<Value, String> {
+    remove_icon_files(None);
+    config::set_value("appIcon", Value::String(String::new()))?;
+    apply_app_icon(&app, None)?;
+
+    Ok(icon_payload(None))
+}
+
 // --- Локальный API для агентов --------------------------------------------
 
 /// Состояние локального API: общий доступ и запущенный сервер.
@@ -1020,7 +1366,8 @@ async fn configure_agent_api(
     let port = saved
         .get("agentApiPort")
         .and_then(|v| v.as_u64())
-        .unwrap_or(4783) as u16;
+        .unwrap_or(4783)
+        .clamp(1024, 65535) as u16;
 
     // Токен: генерируем, если его ещё нет.
     let mut token = saved
@@ -1094,6 +1441,82 @@ fn minimize_to_tray(app: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Глобальные хоткеи саундпада: Ctrl+Alt+1..9 играют первые девять звуков
+/// даже когда окно свернуто в трей или в фокусе другая игра.
+///
+/// Схема с модификатором обязательна: голые цифры в игре/мессенджере
+/// перехватить себе нельзя — текст перестанет набираться.
+fn register_soundpad_hotkeys(app: &AppHandle) {
+    use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut};
+
+    let config = config::load();
+    let enabled = config
+        .get("soundpadHotkeys")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !enabled {
+        return;
+    }
+
+    let codes = [
+        Code::Digit1, Code::Digit2, Code::Digit3, Code::Digit4, Code::Digit5,
+        Code::Digit6, Code::Digit7, Code::Digit8, Code::Digit9,
+    ];
+
+    for (index, code) in codes.iter().enumerate() {
+        let event = format!("soundpad-hotkey-{}", index + 1);
+        let shortcut = Shortcut::new(Some(
+            tauri_plugin_global_shortcut::Modifiers::CONTROL
+                | tauri_plugin_global_shortcut::Modifiers::ALT,
+        ), *code);
+
+        let handler_event = event.clone();
+        let hotkey_index = index + 1;
+        if let Err(e) = app.global_shortcut().on_shortcut(shortcut, move |app, _, _| {
+            let _ = app.emit("soundpad-hotkey", hotkey_index);
+            let _ = app.emit(&handler_event, ());
+        }) {
+            eprintln!("Саундпад: хоткей {} недоступен: {e}", index + 1);
+            continue;
+        }
+
+        if let Err(e) = app.global_shortcut().register(shortcut) {
+            eprintln!("Саундпад: хоткей {} не зарегистрирован: {e}", index + 1);
+        }
+    }
+}
+
+/// Перерегистрировать хоткеи саундпада после смены настройки.
+#[tauri::command]
+fn set_soundpad_hotkeys(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let _ = config::set_value("soundpadHotkeys", Value::Bool(enabled));
+
+    // Сначала снимаем всё, что могло быть зарегистрировано раньше.
+    use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
+    let codes = [
+        Code::Digit1, Code::Digit2, Code::Digit3, Code::Digit4, Code::Digit5,
+        Code::Digit6, Code::Digit7, Code::Digit8, Code::Digit9,
+    ];
+    for code in codes {
+        let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), code);
+        let _ = app.global_shortcut().unregister(shortcut);
+    }
+
+    if enabled {
+        register_soundpad_hotkeys(&app);
+    }
+    Ok(true)
+}
+
+/// Текущее состояние настройки хоткеев саундпада.
+#[tauri::command]
+fn get_soundpad_hotkeys() -> bool {
+    config::load()
+        .get("soundpadHotkeys")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
 /// Медиа-клавиши: play/pause, следующий, предыдущий трек.
 fn register_media_keys(app: &AppHandle) {
     use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut};
@@ -1154,6 +1577,24 @@ fn channel_endpoint(channel: &str) -> String {
     )
 }
 
+/// Явный URL манифеста обновления (latest.json формата Tauri updater).
+/// Если задан, используется вместо канального релизного endpoint'а.
+/// Это позволяет обновляться до произвольной сборки/коммита, для которой
+/// опубликован совместимый манифест.
+fn custom_update_manifest_url() -> Option<String> {
+    let cfg = config::load();
+    cfg.as_object()
+        .and_then(|o| o.get("updateManifestUrl"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn effective_update_endpoint(channel: &str) -> String {
+    custom_update_manifest_url().unwrap_or_else(|| channel_endpoint(channel))
+}
+
 /// Сменить канал обновлений.
 #[tauri::command]
 fn set_update_channel(channel: String) -> Result<bool, String> {
@@ -1173,16 +1614,41 @@ fn get_update_channel() -> String {
 }
 
 #[tauri::command]
+fn get_update_manifest_url() -> String {
+    custom_update_manifest_url().unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_update_manifest_url(url: String) -> Result<bool, String> {
+    let trimmed = url.trim().to_string();
+    if trimmed.is_empty() {
+        let _ = config::set_value("updateManifestUrl", Value::Null);
+    } else {
+        if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+            return Err("URL манифеста должен начинаться с http:// или https://".to_string());
+        }
+        let _ = config::set_value("updateManifestUrl", Value::String(trimmed));
+    }
+    Ok(true)
+}
+
+#[tauri::command]
 async fn check_for_updates(app: AppHandle) -> Value {
     use tauri_plugin_updater::UpdaterExt;
 
     let current = app.package_info().version.to_string();
     let channel = update_channel();
-    let endpoint = channel_endpoint(&channel);
+    let endpoint = effective_update_endpoint(&channel);
 
     // Свой адрес ленты: у каждого канала он свой.
-    let updater = match app
-        .updater_builder()
+    // Обновления тоже идут через прокси из настроек: иначе проверка молча
+    // висит там, где SoundCloud доступен только через туннель.
+    let mut updater_builder = app.updater_builder();
+    if let Some(proxy) = net::proxy_for_updater() {
+        updater_builder = updater_builder.proxy(proxy);
+    }
+
+    let updater = match updater_builder
         .endpoints(match reqwest::Url::parse(&endpoint) {
             Ok(url) => vec![url],
             Err(e) => {
@@ -1232,10 +1698,16 @@ async fn install_update(app: AppHandle) -> Value {
     // Тот же канал, что и у проверки: иначе beta-сборка проверяла бы одну
     // ленту, а ставила релиз из stable.
     let channel = update_channel();
-    let endpoint = channel_endpoint(&channel);
+    let endpoint = effective_update_endpoint(&channel);
 
-    let updater = match app
-        .updater_builder()
+    // Обновления тоже идут через прокси из настроек: иначе проверка молча
+    // висит там, где SoundCloud доступен только через туннель.
+    let mut updater_builder = app.updater_builder();
+    if let Some(proxy) = net::proxy_for_updater() {
+        updater_builder = updater_builder.proxy(proxy);
+    }
+
+    let updater = match updater_builder
         .endpoints(match reqwest::Url::parse(&endpoint) {
             Ok(url) => vec![url],
             Err(e) => {
@@ -1278,18 +1750,41 @@ async fn install_update(app: AppHandle) -> Value {
 
     match downloaded {
         Ok(()) => {
-            // Приложение перезапустится само — ответ уже не дойдёт.
-            app.restart();
-            #[allow(unreachable_code)]
-            {
-                serde_json::json!({ "ok": true })
-            }
+            // Не перезапускаем автоматически: обновление применится при следующем запуске.
+            serde_json::json!({ "ok": true, "restartRequired": true })
         }
         Err(e) => serde_json::json!({
             "ok": false,
             "error": format!("Не удалось установить обновление: {e}"),
         }),
     }
+}
+
+/// Текущий прокси из настроек: пустая строка — прямое соединение.
+#[tauri::command]
+fn get_proxy_url() -> String {
+    net::proxy_url().unwrap_or_default()
+}
+
+/// Сохранить адрес прокси. Пустая строка возвращает прямое соединение.
+#[tauri::command]
+fn set_proxy_url(url: String) -> Result<bool, String> {
+    let trimmed = url.trim().to_string();
+
+    // Формат проверяем до записи: иначе опечатка в схеме тихо отключила бы
+    // весь сетевой слой, и приложение выглядело бы просто сломанным.
+    if !trimmed.is_empty() {
+        reqwest::Proxy::all(&trimmed).map_err(|e| format!("Прокси не распознан: {e}"))?;
+    }
+
+    config::set_value("proxyUrl", Value::String(trimmed))?;
+    Ok(true)
+}
+
+/// Проверить соединение с указанным адресом, не сохраняя его.
+#[tauri::command]
+async fn test_proxy(url: String) -> Result<String, String> {
+    net::test(&url).await
 }
 
 /// Открыть папку средствами системы.
@@ -1314,29 +1809,51 @@ fn open_path(app: AppHandle, path: String) -> Result<bool, String> {
             None => return Err("Steam SoundPad не установлен".to_string()),
         }
     } else {
-        path
+        // Произвольный путь — только внутри папок загрузок или саундпада.
+        if path.contains('"') || path.chars().any(|c| c.is_control()) {
+            return Err("Недопустимый путь".to_string());
+        }
+        let downloads = app
+            .path()
+            .download_dir()
+            .ok()
+            .and_then(|p| p.canonicalize().ok());
+        let soundpad = soundpad_dir(&app).ok().and_then(|p| p.canonicalize().ok());
+        let steam = steam_soundpad_dir().and_then(|p| p.canonicalize().ok());
+        let candidate = std::path::PathBuf::from(&path)
+            .canonicalize()
+            .map_err(|_| "Файл или папка не найдены".to_string())?;
+        let inside = [downloads, soundpad, steam]
+            .into_iter()
+            .flatten()
+            .any(|dir| candidate.starts_with(dir));
+        if !inside {
+            return Err("Путь лежит вне папок SoundWave".to_string());
+        }
+        candidate.to_string_lossy().to_string()
     };
 
     let is_file = std::path::Path::new(&target).is_file();
 
     #[cfg(windows)]
     {
+        #[cfg(windows)]
+        use std::os::windows::process::CommandExt;
+
         if is_file {
             // explorer /select, — открывает папку и выделяет файл.
             // Строку собираем вручную (raw_arg): explorer ждёт запятую,
             // приклеенную к пути в кавычках, иначе разбирает аргументы
             // как два отдельных и молча завершается.
-            #[cfg(windows)]
-            use std::os::windows::process::CommandExt;
-
             std::process::Command::new("explorer")
                 .raw_arg(format!("/select,\"{target}\""))
                 .spawn()
                 .map_err(|e| format!("Не удалось показать файл: {e}"))?;
         } else {
-            // start открывает папку в проводнике.
-            std::process::Command::new("cmd")
-                .args(["/C", "start", "", &target])
+            // 28.11.2026: вместо `cmd /C start` — explorer, иначе на экране
+            // на миг появлялось окно консоли (cmd запускался в своей консоли).
+            std::process::Command::new("explorer")
+                .raw_arg(format!("\"{target}\""))
                 .spawn()
                 .map_err(|e| format!("Не удалось открыть: {e}"))?;
         }
@@ -1433,7 +1950,20 @@ fn find_ffmpeg() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
 
     // 1. PATH — самый частый случай.
-    if std::process::Command::new("ffmpeg")
+    // Окно консоли не показываем: у GUI-приложения дочерний процесс иначе
+    // получает свою консоль и мигает на экране при каждой проверке.
+    #[cfg(windows)]
+    let mut probe = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = std::process::Command::new("ffmpeg");
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut probe = std::process::Command::new("ffmpeg");
+
+    if probe
         .arg("-version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1569,7 +2099,7 @@ async fn fetch_artwork(url: &str, track_id: u64) -> Option<std::path::PathBuf> {
         .unwrap_or(0);
     let path = std::env::temp_dir().join(format!("soundwave-cover-{track_id}-{stamp}.jpg"));
 
-    let response = reqwest::Client::new()
+    let response = crate::net::client()
         .get(trimmed)
         .header("User-Agent", crate::soundcloud::BROWSER_UA)
         .timeout(std::time::Duration::from_secs(15))
@@ -1736,7 +2266,7 @@ async fn download_track(
         message
     })?;
 
-    let client = reqwest::Client::new();
+    let client = crate::net::client();
     let total_parts = stream.parts.len().max(1);
 
     // Части идут по порядку: у mp3 она одна, у HLS — init и сегменты.
@@ -2346,6 +2876,206 @@ async fn soundpad_save(
     }))
 }
 
+/// Длительность аудио в секундах через ffprobe (или ffmpeg).
+///
+/// Ошибки не критичны: если длительность узнать не удалось, вернём 0 —
+/// интерфейс покажет «?», а воспроизведение всё равно работает.
+fn probe_audio_duration(path: &std::path::Path) -> f64 {
+    use std::process::{Command, Stdio};
+
+    #[cfg(windows)]
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// Синхронный запуск без окна консоли (для spawn_blocking).
+    fn quiet(exe: &std::path::Path) -> Command {
+        let mut command = Command::new(exe);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        command
+    }
+
+    let Some(ffmpeg) = find_ffmpeg() else {
+        return 0.0;
+    };
+
+    // ffprobe рядом с ffmpeg — точный и быстрый способ.
+    if let Some(ffprobe) = ffmpeg.parent().map(|d| d.join("ffprobe.exe")).filter(|p| p.is_file()) {
+        if let Ok(output) = quiet(&ffprobe)
+            .args([
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+            ])
+            .arg(path)
+            .output()
+        {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Ok(value) = text.trim().parse::<f64>() {
+                    return value.max(0.0);
+                }
+            }
+        }
+    }
+
+    // Запасной путь: ffmpeg -i, длительность в stderr («Duration: 00:03:25.11»).
+    if let Ok(output) = quiet(&ffmpeg)
+        .args(["-hide_banner", "-i"])
+        .arg(path)
+        .output()
+    {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for line in stderr.lines() {
+            if let Some(rest) = line.trim().strip_prefix("Duration:") {
+                let parts: Vec<&str> = rest.trim().split(':').collect();
+                if parts.len() == 3 {
+                    let h: f64 = parts[0].trim().parse().unwrap_or(0.0);
+                    let m: f64 = parts[1].trim().parse().unwrap_or(0.0);
+                    let s: f64 = parts[2].trim().parse().unwrap_or(0.0);
+                    return (h * 3600.0 + m * 60.0 + s).max(0.0);
+                }
+            }
+        }
+    }
+
+    0.0
+}
+
+/// Импорт звука с диска в саундпад.
+///
+/// Принимает любой аудиофайл (mp3/wav/ogg/flac/m4a/opus), копирует его в
+/// папку саундпада под уникальным именем — оригинал не трогается.
+/// Возвращает путь к копии и длительность в секундах (0 — если не узнали).
+#[tauri::command]
+async fn soundpad_import(
+    app: AppHandle,
+    source: String,
+    title: String,
+    artist: String,
+) -> Result<Value, String> {
+    let src = std::path::PathBuf::from(&source);
+    if !src.is_file() {
+        return Err("Файл не найден".to_string());
+    }
+
+    // Расширение сохраняем: плеер и фильтры полагаются на него.
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_else(|| "mp3".to_string());
+    let allowed = ["mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus", "webm"];
+    if !allowed.contains(&ext.as_str()) {
+        return Err(format!("Формат .{ext} не поддерживается"));
+    }
+
+    let dir = soundpad_dir(&app)?;
+    let stem = if title.trim().is_empty() {
+        src.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("sound")
+            .to_string()
+    } else {
+        title.trim().to_string()
+    };
+    let file_name = format!("{} - {}.{}", safe_file_name(&artist), safe_file_name(&stem), ext);
+    let target = unique_path(&dir, &file_name);
+
+    tokio::fs::copy(&src, &target)
+        .await
+        .map_err(|e| format!("Не удалось скопировать файл: {e}"))?;
+
+    let path_string = target.to_string_lossy().to_string();
+    let duration = tokio::task::spawn_blocking(move || probe_audio_duration(&target))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "path": path_string,
+        "duration": duration,
+    }))
+}
+
+/// Диалог выбора аудиофайлов и импорт их в саундпад.
+///
+/// Один вызов = один диалог: интерфейс получает готовые записи, а не пути,
+/// поэтому вся логика (уникальные имена, длительность) живёт в бэкенде.
+#[tauri::command]
+async fn soundpad_import_dialog(app: AppHandle) -> Vec<Value> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+
+    app.dialog()
+        .file()
+        .set_title("Выбери звуки для саундпада")
+        .add_filter(
+            "Аудио",
+            &["mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus", "webm"],
+        )
+        .pick_files(move |paths| {
+            let _ = sender.send(paths);
+        });
+
+    let Ok(paths) = receiver.await else {
+        return vec![];
+    };
+    let Some(paths) = paths else { return vec![] };
+
+    let dir = match soundpad_dir(&app) {
+        Ok(dir) => dir,
+        Err(_) => return vec![],
+    };
+
+    let mut imported = Vec::new();
+
+    for path in paths {
+        let Ok(src) = path.into_path() else { continue };
+
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let allowed = ["mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus", "webm"];
+        if !allowed.contains(&ext.as_str()) {
+            continue;
+        }
+
+        // Имя пода — имя файла без расширения; артист пустой (свой файл).
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Звук")
+            .to_string();
+
+        let file_name = format!("{} - {}.{}", safe_file_name(""), safe_file_name(&stem), ext);
+        let target = unique_path(&dir, &file_name);
+
+        if tokio::fs::copy(&src, &target).await.is_err() {
+            continue;
+        }
+
+        let target_for_probe = target.clone();
+        let duration = tokio::task::spawn_blocking(move || probe_audio_duration(&target_for_probe))
+            .await
+            .unwrap_or(0.0);
+
+        imported.push(serde_json::json!({
+            "name": stem,
+            "path": target.to_string_lossy(),
+            "duration": duration,
+        }));
+    }
+
+    imported
+}
+
 /// Удалить файл из саундпада.
 ///
 /// Принимаем только пути внутри папки саундпада: команда не должна
@@ -2482,8 +3212,18 @@ pub fn run() {
                 eprintln!("Не удалось создать трей: {e}");
             }
 
+            // Свой значок из настроек: окно и трей получают его при старте.
+            if let Some(path) = custom_icon_file() {
+                if let Err(e) = apply_app_icon(app.handle(), Some(&path)) {
+                    eprintln!("Не удалось применить свой значок: {e}");
+                }
+            }
+
             // Медиа-клавиши: play/pause, следующий, предыдущий.
             register_media_keys(app.handle());
+
+            // Глобальные хоткеи саундпада (Ctrl+Alt+1..9), если включены.
+            register_soundpad_hotkeys(app.handle());
 
             // Локальный API для агентов.
             let handle = app.handle().clone();
@@ -2495,6 +3235,11 @@ pub fn run() {
                 let _ = configure_agent_api(handle.clone(), &state, None).await;
             });
 
+
+            // Приглушение при чужом звуке: фоновый опрос WASAPI-сессий,
+            // событие `other-audio-active` уходит фронту (см. ducking.rs).
+            #[cfg(windows)]
+            ducking::spawn(app.handle().clone());
             // Discord Rich Presence подключаем сразу, если он включён.
             let config = config::load();
             let enabled = config
@@ -2552,13 +3297,20 @@ pub fn run() {
             sc_write,
             toggle_like,
             get_lyrics,
+            get_lyrics_from_url,
             get_synced_lyrics,
+            clear_lyrics_cache,
             list_custom_fonts,
             import_custom_font,
             remove_custom_font,
+            get_app_icon,
+            pick_app_icon,
+            reset_app_icon,
             agent_api_config,
             send_agent_response,
             check_for_updates,
+            get_update_manifest_url,
+            set_update_manifest_url,
             set_update_channel,
             get_update_channel,
             install_update,
@@ -2594,7 +3346,14 @@ pub fn run() {
             find_downloads,
             list_downloads,
             soundpad_save,
+            soundpad_import,
+            soundpad_import_dialog,
+            set_soundpad_hotkeys,
+            get_soundpad_hotkeys,
             soundpad_delete,
+            get_proxy_url,
+            set_proxy_url,
+            test_proxy,
             open_path,
             show_window,
             set_fullscreen,

@@ -9,6 +9,11 @@ dist-electron/
 build/
 release/
 
+# Установщик
+installer/payload/
+installer/app/src-tauri/target/
+installer/uninstaller/target/
+
 # Rust / Tauri
 src-tauri/target/
 src-tauri/target-test/

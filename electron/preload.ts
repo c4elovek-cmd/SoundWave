@@ -1,15 +1,23 @@
 import { contextBridge, ipcRenderer } from "electron";
 
-// На странице SoundCloud отдаём минимум: только две безобидные команды.
-// Полный API приложения доступен только на собственных страницах.
-const isExternalPage = /^https:\/\/(www\.)?soundcloud\.com\//i.test(window.location.href);
+// Полный API приложения доступен только собственным страницам (file:// или
+// dev-сервер на localhost). Любая внешняя страница — SoundCloud, OAuth или
+// случайный сайт в окне входа — получает только две безобидные команды.
+const currentHref = window.location.href;
+const isAppPage =
+  currentHref.startsWith("file://") ||
+  /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(currentHref);
+const isSoundCloudPage = /^https:\/\/([a-z0-9-]+\.)*soundcloud\.com(\/|$)/i.test(
+  currentHref
+);
 
-if (isExternalPage) {
+if (!isAppPage) {
   contextBridge.exposeInMainWorld("electronAPI", {
     showAuthChoice: () => ipcRenderer.invoke("show-auth-choice"),
     closeLoginWindow: () => ipcRenderer.invoke("close-login-window"),
   });
 
+  if (isSoundCloudPage) {
   // Кнопки «Назад» и «Закрыть» рисуем прямо отсюда. Раньше это делал
   // main-процесс через webContents.executeJavaScript, но на тяжёлых
   // SPA-страницах SoundCloud тот промис так и не резолвился — кнопок
@@ -65,6 +73,7 @@ if (isExternalPage) {
   } else {
     startHelpers();
   }
+  }
 } else {
   // Пробрасываем безопасные API в рендерер
   contextBridge.exposeInMainWorld("electronAPI", {
@@ -115,6 +124,9 @@ if (isExternalPage) {
       }),
     getSyncedLyrics: (title: string, artist: string, duration: number) =>
       ipcRenderer.invoke("synced-lyrics", { title, artist, duration }),
+    // Сброс кэша текстов: «Попробовать снова» ищет заново, а не берёт
+    // запомненный промах.
+    clearLyricsCache: () => ipcRenderer.invoke("lyrics-cache-clear"),
     openExternal: (url: string) => ipcRenderer.invoke("open-external", url),
 
     // Локальный API для агентов: main присылает команду, renderer отвечает

@@ -141,6 +141,11 @@ export function paintKaraokeWords(
 
   if (!cache) return;
 
+  // Класс-маркер режима на активной строке: CSS подбирает анимацию под
+  // «по словам» и «по слогам» (вспышка слова против подскока слога).
+  cache.active.classList.toggle("karaoke-mode-words", mode === "words");
+  cache.active.classList.toggle("karaoke-mode-syllables", mode === "syllables");
+
   for (const word of cache.nodes) {
     const from = Number(word.dataset.from ?? 0);
     const to = Number(word.dataset.to ?? 1);
@@ -163,17 +168,32 @@ export function paintKaraokeWords(
         const sSpan = Math.max(0.0001, sTo - sFrom);
         const sLocal = Math.min(1, Math.max(0, (progress - sFrom) / sSpan));
         syllable.style.setProperty("--syllable-fill", `${(sLocal * 100).toFixed(1)}%`);
+        // Текущий слог — тот, что поётся прямо сейчас: подсвечивается
+        // и приподнимается, пока не допет. Певшие слоги снимают маркер.
+        const singing = sLocal > 0 && sLocal < 1;
+        syllable.classList.toggle("karaoke-syllable-singing", singing);
       }
       continue;
     }
 
-    const local =
-      mode === "words"
-        ? progress >= from
-          ? 1
-          : 0
-        : Math.min(1, Math.max(0, (progress - from) / span));
+    // По словам слово меняет состояние скачком (0 → 1): момент включения
+    // ловим классом — CSS отыграет вспышку ровно один раз на границе.
+    if (mode === "words") {
+      const on = progress >= from;
+      if (on !== word.classList.contains("karaoke-word-on")) {
+        word.classList.toggle("karaoke-word-on", on);
+        if (on) {
+          // Перезапуск вспышки: снять класс, форсировать reflow, вернуть.
+          word.classList.remove("karaoke-word-flash");
+          void word.offsetWidth;
+          word.classList.add("karaoke-word-flash");
+        }
+      }
+      word.style.setProperty("--word-fill", on ? "100%" : "0%");
+      continue;
+    }
 
+    const local = Math.min(1, Math.max(0, (progress - from) / span));
     word.style.setProperty("--word-fill", `${(local * 100).toFixed(1)}%`);
   }
 }

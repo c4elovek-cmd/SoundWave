@@ -158,7 +158,7 @@ pub fn parse(text: &str, duration_ms: f64) -> Result<Lyrics, LyricParseError> {
 fn stamp_to_ms(minutes: &str, seconds: &str, fraction: &str) -> Result<f64, LyricParseError> {
     let min: f64 = minutes.parse().map_err(|_| LyricParseError::InvalidTiming)?;
     let sec: f64 = seconds.parse().map_err(|_| LyricParseError::InvalidTiming)?;
-    if sec >= 60.0 {
+    if !min.is_finite() || !sec.is_finite() || min < 0.0 || sec < 0.0 || sec >= 60.0 {
         return Err(LyricParseError::InvalidTiming);
     }
     let frac_ms = if fraction.is_empty() {
@@ -170,13 +170,29 @@ fn stamp_to_ms(minutes: &str, seconds: &str, fraction: &str) -> Result<f64, Lyri
         while f.len() < 3 {
             f.push('0');
         }
-        f.parse::<f64>().map_err(|_| LyricParseError::InvalidTiming)?
+        let value: f64 = f.parse().map_err(|_| LyricParseError::InvalidTiming)?;
+        if !value.is_finite() || value < 0.0 {
+            return Err(LyricParseError::InvalidTiming);
+        }
+        value
     };
-    Ok(min * 60_000.0 + sec * 1_000.0 + frac_ms)
+    let total = min * 60_000.0 + sec * 1_000.0 + frac_ms;
+    if !total.is_finite() || total < 0.0 {
+        return Err(LyricParseError::InvalidTiming);
+    }
+    Ok(total)
 }
 
 /// LRC + Enhanced LRC (метки слов `<mm:ss.xx>`).
 pub fn parse_lrc(text: &str, duration_ms: f64) -> Result<Lyrics, LyricParseError> {
+    if text.len() > MAX_INPUT_BYTES {
+        return Err(LyricParseError::InvalidInput);
+    }
+    let duration_ms = if duration_ms.is_finite() && duration_ms >= 0.0 {
+        duration_ms
+    } else {
+        0.0
+    };
     let re_line = Regex::new(r"\[(\d{1,3}):(\d{2})(?:[.:](\d+))?\]").unwrap();
     let re_word = Regex::new(r"<(\d{1,3}):(\d{2})(?:[.:](\d+))?>").unwrap();
 
@@ -209,7 +225,7 @@ pub fn parse_lrc(text: &str, duration_ms: f64) -> Result<Lyrics, LyricParseError
             }
         }
     }
-    rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let mut lines: Vec<Line> = Vec::new();
     let mut has_words = false;
@@ -264,8 +280,8 @@ pub fn parse_lrc(text: &str, duration_ms: f64) -> Result<Lyrics, LyricParseError
             } else {
                 content.len()
             };
-            let fragment = content[*end..stop].trim();
-            if fragment.is_empty() {
+            let fragment = &content[*end..stop];
+            if fragment.trim().is_empty() {
                 continue;
             }
             let next_start = if i + 1 < markers.len() {
@@ -277,6 +293,8 @@ pub fn parse_lrc(text: &str, duration_ms: f64) -> Result<Lyrics, LyricParseError
                 return Err(LyricParseError::InvalidTiming);
             }
             words.push(Word {
+                // Пробелы между словами сохраняем: иначе строка модели
+                // склеивается («приветмир») и не совпадает с текстом песни.
                 text: fragment.to_string(),
                 start_ms: (*stamp).max(0.0),
                 end_ms: next_start.max(0.0),
@@ -330,10 +348,20 @@ fn ttml_time(value: &str, parent_start: f64, frame_rate: f64, tick_rate: f64) ->
         ("t", 1000.0 / tick_rate),
     ];
     // Порядок важен: «ms» раньше «m» и «s».
+    if !parent_start.is_finite() || parent_start < 0.0 {
+        return Err(LyricParseError::InvalidTiming);
+    }
     for (suffix, factor) in units {
         if let Some(num) = value.strip_suffix(suffix) {
             let amount: f64 = num.trim().parse().map_err(|_| LyricParseError::InvalidTiming)?;
-            return Ok(parent_start + amount * factor);
+            if !amount.is_finite() || amount < 0.0 {
+                return Err(LyricParseError::InvalidTiming);
+            }
+            let total = parent_start + amount * factor;
+            if !total.is_finite() || total < 0.0 {
+                return Err(LyricParseError::InvalidTiming);
+            }
+            return Ok(total);
         }
     }
     // Абсолютное время `hh:mm:ss.xx` / `mm:ss.xx`.
@@ -348,7 +376,7 @@ fn ttml_time(value: &str, parent_start: f64, frame_rate: f64, tick_rate: f64) ->
     };
     let hour: f64 = hh.parse().map_err(|_| LyricParseError::InvalidTiming)?;
     let minute: f64 = mm.parse().map_err(|_| LyricParseError::InvalidTiming)?;
-    if minute >= 60.0 {
+    if !hour.is_finite() || !minute.is_finite() || hour < 0.0 || minute < 0.0 || minute >= 60.0 {
         return Err(LyricParseError::InvalidTiming);
     }
     let (sec, frac) = if let Some((s, f)) = rest.split_once('.') {
@@ -357,12 +385,19 @@ fn ttml_time(value: &str, parent_start: f64, frame_rate: f64, tick_rate: f64) ->
         (rest, "")
     };
     let sec_f = stamp_to_ms("0", sec, frac)?;
-    Ok(hour * 3_600_000.0 + minute * 60_000.0 + sec_f)
+    let total = hour * 3_600_000.0 + minute * 60_000.0 + sec_f;
+    if !total.is_finite() || total < 0.0 {
+        return Err(LyricParseError::InvalidTiming);
+    }
+    Ok(total)
 }
 
 /// Разбор TTML. Намеренно без полноценного XML-парсера: источники отдают
 /// предсказуемый TTML, а DTD/сущности уже отсечены.
 pub fn parse_ttml(text: &str) -> Result<Lyrics, LyricParseError> {
+    if text.len() > MAX_INPUT_BYTES {
+        return Err(LyricParseError::InvalidInput);
+    }
     check_xml_safety(text)?;
 
     let re_frame = Regex::new(r#"frameRate\s*=\s*"(\d+(?:\.\d+)?)""#).unwrap();
@@ -401,6 +436,7 @@ pub fn parse_ttml(text: &str) -> Result<Lyrics, LyricParseError> {
             .captures(p_tag)
             .and_then(|c| c.get(1))
             .and_then(|m| ttml_time(m.as_str(), 0.0, frame_rate, tick_rate).ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
             .unwrap_or(0.0);
         let line_end = re_end
             .captures(p_tag)
@@ -410,9 +446,12 @@ pub fn parse_ttml(text: &str) -> Result<Lyrics, LyricParseError> {
                 re_dur
                     .captures(p_tag)
                     .and_then(|c| c.get(1))
-                    .and_then(|m| ttml_time(m.as_str(), line_start, frame_rate, tick_rate).ok())
+                    // ttml_time с parent_start=0 возвращает длительность,
+                    // а не абсолютное время: прибавляем начало один раз.
+                    .and_then(|m| ttml_time(m.as_str(), 0.0, frame_rate, tick_rate).ok())
                     .map(|d| line_start + d)
             })
+            .filter(|v| v.is_finite() && *v >= line_start)
             .unwrap_or(line_start + 3000.0);
 
         // Слова из <span begin=...>: тайминг у спана, текст — его содержимое.
@@ -423,15 +462,24 @@ pub fn parse_ttml(text: &str) -> Result<Lyrics, LyricParseError> {
             let body = span.get(2).map(|m| m.as_str()).unwrap_or("");
             let text = re_text.replace_all(body, " ");
             let text = text
-                .replace("<br/>", "\n")
-                .replace("<br>", "\n")
+                .replace("<br/>", " ")
+                .replace("<br>", " ")
                 .replace("&amp;", "&")
                 .replace("&lt;", "<")
                 .replace("&gt;", ">");
-            let text = text.trim();
-            if text.is_empty() {
+            let core = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if core.is_empty() {
                 continue;
             }
+            // Сохраняем пробелы по краям спана: по ним слова не слипаются.
+            let leading = text.chars().next().is_some_and(char::is_whitespace);
+            let trailing = text.chars().last().is_some_and(char::is_whitespace);
+            let text = format!(
+                "{}{}{}",
+                if leading { " " } else { "" },
+                core,
+                if trailing { " " } else { "" }
+            );
 
             let begin = re_begin
                 .captures(attrs)
@@ -445,12 +493,16 @@ pub fn parse_ttml(text: &str) -> Result<Lyrics, LyricParseError> {
                     re_dur
                         .captures(attrs)
                         .and_then(|c| c.get(1))
-                        .and_then(|m| ttml_time(m.as_str(), line_start, frame_rate, tick_rate).ok())
+                        // Длительность отсчитывается от начала слова/строки,
+                        // а не от line_start.
+                        .and_then(|m| ttml_time(m.as_str(), 0.0, frame_rate, tick_rate).ok())
                         .map(|d| (begin.unwrap_or(last_end)) + d)
                 });
 
             match (begin, end) {
-                (Some(b), Some(e)) if b >= line_start && e >= b => {
+                (Some(b), Some(e))
+                    if b.is_finite() && e.is_finite() && b >= line_start && e >= b =>
+                {
                     words.push(Word {
                         text: text.to_string(),
                         start_ms: b,
@@ -476,20 +528,24 @@ pub fn parse_ttml(text: &str) -> Result<Lyrics, LyricParseError> {
         // слова с равномерными таймингами, чтобы фронтенд мог подсвечивать.
         let plain_all = re_text.replace_all(p_body, " ");
         let plain_all = plain_all
-            .replace("<br/>", "\n")
-            .replace("<br>", "\n")
+            .replace("<br/>", " ")
+            .replace("<br>", " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">");
-        let plain_all = plain_all.trim().to_string();
+        let plain_all = plain_all
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let timed_text: String = words
             .iter()
             .filter(|w| w.end_ms > w.start_ms)
             .map(|w| w.text.as_str())
             .collect::<Vec<_>>()
             .concat()
-            .trim()
-            .to_string();
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
 
         let has_timed = !timed_text.is_empty();
         let has_untimed = has_timed && plain_all != timed_text;
@@ -505,7 +561,11 @@ pub fn parse_ttml(text: &str) -> Result<Lyrics, LyricParseError> {
                 .iter()
                 .enumerate()
                 .map(|(i, token)| Word {
-                    text: (*token).to_string(),
+                    text: if i + 1 < tokens.len() {
+                        format!("{token} ")
+                    } else {
+                        (*token).to_string()
+                    },
                     start_ms: line_start + span * i as f64,
                     end_ms: line_start + span * (i + 1) as f64,
                 })
@@ -531,7 +591,7 @@ pub fn parse_ttml(text: &str) -> Result<Lyrics, LyricParseError> {
     if lines.is_empty() {
         return Err(LyricParseError::Empty);
     }
-    lines.sort_by(|a, b| a.start_ms.partial_cmp(&b.start_ms).unwrap());
+    lines.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
     Ok(Lyrics {
         sync_type: if lines.iter().any(|l| l.words.iter().any(|w| w.end_ms > w.start_ms)) {
             "word".into()
@@ -642,8 +702,8 @@ pub fn parse_numeric(text: &str, format: &str) -> Result<Lyrics, LyricParseError
                 } else {
                     content.len()
                 };
-                let fragment = content[*end..stop].trim();
-                if fragment.is_empty() {
+                let fragment = &content[*end..stop];
+                if fragment.trim().is_empty() {
                     continue;
                 }
                 words.push(Word {
@@ -656,8 +716,8 @@ pub fn parse_numeric(text: &str, format: &str) -> Result<Lyrics, LyricParseError
             // QRC: маркер после слова.
             let mut cursor = 0usize;
             for (start, end, word_start, word_len) in markers.iter() {
-                let fragment = content[cursor..*start].trim();
-                if !fragment.is_empty() {
+                let fragment = &content[cursor..*start];
+                if !fragment.trim().is_empty() {
                     words.push(Word {
                         text: fragment.to_string(),
                         start_ms: *word_start as f64,
@@ -688,7 +748,7 @@ pub fn parse_numeric(text: &str, format: &str) -> Result<Lyrics, LyricParseError
     if lines.is_empty() {
         return Err(LyricParseError::Empty);
     }
-    lines.sort_by(|a, b| a.start_ms.partial_cmp(&b.start_ms).unwrap());
+    lines.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
     Ok(Lyrics {
         sync_type: "word".into(),
         lines,
@@ -720,6 +780,36 @@ pub fn to_json(lyrics: &Lyrics) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ttml_nan_timing_does_not_panic() {
+        let text = r#"<tt frameRate="30"><body><div>
+            <p begin="NaNs" end="10s">Первая строка</p>
+            <p begin="0s" end="5s">Вторая строка</p>
+        </div></body></tt>"#;
+        let parsed = parse_ttml(text).expect("битый тайминг не должен ронять разбор");
+        assert!(parsed
+            .lines
+            .iter()
+            .all(|line| line.start_ms.is_finite() && line.end_ms.is_finite()));
+    }
+
+    #[test]
+    fn ttml_duration_is_not_added_twice() {
+        let text = r#"<tt frameRate="30"><body><div>
+            <p begin="10s" dur="2s">Строка</p>
+        </div></body></tt>"#;
+        let parsed = parse_ttml(text).unwrap();
+        assert!((parsed.lines[0].start_ms - 10_000.0).abs() < 1.0);
+        assert!((parsed.lines[0].end_ms - 12_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn enhanced_lrc_keeps_spaces_between_words() {
+        let text = "[00:12.00]<00:12.00>Привет <00:12.50>мир";
+        let parsed = parse_lrc(text, 20_000.0).unwrap();
+        assert_eq!(parsed.plain_text(), "Привет мир");
+    }
 
     #[test]
     fn parses_plain_lrc() {

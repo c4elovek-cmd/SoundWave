@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { SCTrack } from "../types/soundcloud";
 import { errorText } from "../lib/errorText";
-import { findSiblingTitle } from "../lib/siblingLyrics";
+import { requestLyrics, requestSyncedLyrics } from "../lib/lyricsLookup";
 
 export interface LyricsResult {
   found: boolean;
@@ -44,6 +44,20 @@ function cacheTtl(entry: CacheEntry): number {
   return entry.found && (entry.lyrics || entry.url) ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
 }
 
+/**
+ * Убрать из кэша записи одного трека — по названию и артисту.
+ *
+ * Кнопка «Попробовать снова» должна действительно искать заново, а не
+ * показывать то же «не найдено» из localStorage.
+ */
+function dropCache(track: SCTrack) {
+  const cache = readCache();
+  const key = lyricsKey(track);
+  if (!(key in cache)) return;
+  delete cache[key];
+  saveCache(cache);
+}
+
 interface LyricsState {
   loading: boolean;
   trackId: number | null;
@@ -52,13 +66,13 @@ interface LyricsState {
   synced: SyncedLyricsResult | null;
   syncLoading: boolean;
   syncTrackId: number | null;
-  load: (track: SCTrack | null) => Promise<void>;
+  load: (track: SCTrack | null, options?: { refresh?: boolean }) => Promise<void>;
   loadSynced: (track: SCTrack | null) => Promise<void>;
   /** Загрузить текст и тайминги, не трогая открытую панель (для очереди). */
   prefetch: (track: SCTrack | null) => Promise<void>;
 }
 
-const CACHE_KEY = "sw-lyrics-cache-v4";
+const CACHE_KEY = "sw-lyrics-cache-v10";
 const CACHE_LIMIT = 100;
 
 function readCache(): LyricsCache {
@@ -70,9 +84,32 @@ function readCache(): LyricsCache {
     // v4: сравнение артистов стало строгим («gorgon» ≠ «Gorgon City»), и
     //     старый кэш мог держать чужой текст вроде «Gorgon City — Sweet
     //     Temptation» для трека «gorgon — temptation» ещё 30 дней.
+    // v5: тексты ищутся и по украинской орфографии; старый кэш мог сутки
+    //     держать промах «текст не найден» для песен, лежащих на LRCLIB
+    //     под другим написанием («Гимн УКРАИНЫ» → «Гімн України»).
+    // v6: перезаливы ищутся и по исполнителю из названия трека. Найденный
+    //     текст живёт в кэше 30 дней, поэтому чужая песня «Sometimes» для
+    //     «sometimes-mattyeux, princess chelsea» держалась бы месяц.
+    // v7: перезаливы с латинским названием и русским пояснением
+    //     («Superfresh Деньги падают с небес») получают верный текст, а
+    //     промах «текст не найден» для них держался сутки.
+    // v8: склеенные короткие названия и стилизованные ники перезаливов;
+    //     перевод больше не подменяет оригинал с тем же исполнителем.
+    // v9: пометки «бассбуст»/«bassboost» и подтверждение описанием:
+    //     промах «текст не найден» для таких перезаливов больше не
+    //     держится сутки.
+    // v10: перезалив ищет оригинал через «похожие» SoundCloud и по чистому
+    //     названию («addiction» → «LONOWN, Asenssia - addiction»), так что
+    //     промах для таких треков надо перепроверить.
     localStorage.removeItem("sw-lyrics-cache");
     localStorage.removeItem("sw-lyrics-cache-v2");
     localStorage.removeItem("sw-lyrics-cache-v3");
+    localStorage.removeItem("sw-lyrics-cache-v4");
+    localStorage.removeItem("sw-lyrics-cache-v5");
+    localStorage.removeItem("sw-lyrics-cache-v6");
+    localStorage.removeItem("sw-lyrics-cache-v7");
+    localStorage.removeItem("sw-lyrics-cache-v8");
+    localStorage.removeItem("sw-lyrics-cache-v9");
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
@@ -109,6 +146,7 @@ function saveCache(cache: LyricsCache) {
 // Номер последнего запроса: если пользователь быстро переключил трек,
 // ответ по старому треку не должен перетереть новый.
 let requestId = 0;
+let syncRequestId = 0;
 
 /**
  * Ключ кэша текстов — по названию и артисту, а не по id трека.
@@ -137,18 +175,38 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   syncLoading: false,
   syncTrackId: null,
 
-  load: async (track) => {
+  load: async (track, options) => {
+    const refresh = options?.refresh === true;
+
+    // Токен запроса увеличиваем сразу, до ранних возвратов и await: иначе
+    // кэш-хит или load(null) не отменили бы уже летящий запрос, и ответ
+    // старого трека записался бы поверх нового.
+    requestId += 1;
+    const currentRequest = requestId;
+
     if (!track?.id) {
       set({ loading: false, trackId: null, result: null, error: null });
       return;
     }
 
     // При смене трека старые тайминги караоке больше не актуальны.
-    if (get().trackId !== track.id) {
+    if (get().trackId !== track.id || refresh) {
       set({ synced: null, syncTrackId: null, syncLoading: false });
     }
 
-    const cached = readCache()[lyricsKey(track)];
+    // Повторный поиск: сбрасываем и наш кэш, и кэш бэкенда, иначе в сеть
+    // никто не пойдёт и кнопка «Попробовать снова» ничего не изменит.
+    if (refresh) {
+      dropCache(track);
+      try {
+        await window.electronAPI?.clearLyricsCache?.();
+      } catch {
+        // Бэкенд без команды сброса — обойдёмся своим кэшем.
+      }
+      if (currentRequest !== requestId) return;
+    }
+
+    const cached = refresh ? undefined : readCache()[lyricsKey(track)];
     if (cached && isFresh(cached)) {
       set({
         trackId: track.id,
@@ -159,9 +217,6 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
       return;
     }
 
-    requestId += 1;
-    const currentRequest = requestId;
-
     set({ trackId: track.id, loading: true, result: null, error: null });
 
     try {
@@ -169,33 +224,9 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
         throw new Error("Мост к Electron недоступен");
       }
 
-      const searchTitle = track.title;
-      const searchArtist = track.user?.username ?? "";
-
-      let response = await window.electronAPI.getLyrics(
-        searchTitle,
-        searchArtist,
-        track.description ?? "",
-        track.duration ?? 0
-      );
-
-      // Текст не нашёлся — возможно, это перезалив, переименовавший песню:
-      // в названии стоит строка из текста («enveel время на часах уже 2»),
-      // а оригинал называется совсем иначе («2:00»). Ищем другой перезалив
-      // той же песни и пробуем ещё раз с его названием и артистом.
-      if (!response.found) {
-        const sibling = await findSiblingTitle(track);
-        if (sibling && currentRequest === requestId) {
-          const retry = await window.electronAPI.getLyrics(
-            sibling.title,
-            sibling.artist,
-            track.description ?? "",
-            track.duration ?? 0
-          );
-          if (currentRequest !== requestId) return;
-          if (retry.found) response = retry;
-        }
-      }
+      // Текст с дозапросом по другому перезаливу той же песни: перезаливы
+      // теряют исполнителя, и по чистому названию источники молчат.
+      const response = await requestLyrics(track);
 
       if (currentRequest !== requestId) return;
 
@@ -231,50 +262,26 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     const state = get();
     if (state.syncTrackId === track.id) return;
 
+    syncRequestId += 1;
+    const currentSync = syncRequestId;
+
     set({ syncTrackId: track.id, syncLoading: true, synced: null });
 
+    // Текст берём только если он относится к этому же треку.
+    const knownResult = state.trackId === track.id ? state.result : null;
+
     try {
-      if (!window.electronAPI?.getSyncedLyrics) {
-        throw new Error("Мост к Electron недоступен");
-      }
+      // Тайминги ищем по каноническому названию из найденного текста, а при
+      // промахе — по самому треку и его сиблингу (см. lyricsLookup).
+      const response = await requestSyncedLyrics(track, {
+        title: knownResult?.found ? knownResult.title : undefined,
+        artist: knownResult?.found ? knownResult.artist : undefined,
+      });
 
-      // Караоке ищем по тому же каноническому названию, что и текст: сырое
-      // имя трека с SoundCloud часто искажено (слэш, метки «#2016», версии
-      // «speed up»), и LRCLIB по нему не находит тайминги, хотя текст уже
-      // нашёлся. Для темп-версий текст всё равно не караоке, но запрос
-      // безопасен — вернётся found:false.
-      const resolvedTitle = state.result?.found
-        ? (state.result?.title ?? track.title)
-        : track.title;
-      const resolvedArtist = state.result?.found
-        ? (state.result?.artist ?? track.user?.username ?? "")
-        : (track.user?.username ?? "");
-
-      let response = await window.electronAPI.getSyncedLyrics(
-        resolvedTitle,
-        resolvedArtist,
-        track.duration ?? 0
-      );
-
-      // Текст нашёлся по каноническому названию, а тайминги по нему нет,
-      // и по сырому тоже — пробуем через перезалив-сиблинга («enveel
-      // время на часах уже 2» → «2:00 - enveel»).
-      if (!response.found) {
-        const sibling = await findSiblingTitle(track);
-        if (sibling) {
-          const retry = await window.electronAPI.getSyncedLyrics(
-            sibling.title,
-            sibling.artist,
-            track.duration ?? 0
-          );
-          if (retry.found) response = retry;
-        }
-      }
-
-      if (get().trackId !== track.id) return;
+      if (currentSync !== syncRequestId || get().trackId !== track.id) return;
       set({ synced: response, syncLoading: false });
     } catch {
-      if (get().trackId !== track.id) return;
+      if (currentSync !== syncRequestId || get().trackId !== track.id) return;
       // Не страшно: панель разложит строки по длительности сама.
       set({ synced: { found: false }, syncLoading: false });
     }
@@ -292,12 +299,8 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     try {
       if (!window.electronAPI?.getLyrics) return;
 
-      const response = await window.electronAPI.getLyrics(
-        track.title,
-        track.user?.username ?? "",
-        track.description ?? "",
-        track.duration ?? 0
-      );
+      // Тот же путь, что и у панели: с дозапросом по сиблингу.
+      const response = await requestLyrics(track);
 
       // Ошибки сети не кэшируем — при открытии попробуем снова.
       if (!response.error) {
@@ -311,11 +314,10 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
 
       // Тайминги ищем по каноническому названию: у перезалива на SoundCloud
       // оно искажено, и по сырому имени LRCLIB ничего не находит.
-      await window.electronAPI.getSyncedLyrics(
-        response.title ?? track.title,
-        response.artist ?? track.user?.username ?? "",
-        track.duration ?? 0
-      );
+      await requestSyncedLyrics(track, {
+        title: response.title,
+        artist: response.artist,
+      });
     } catch {
       // Предзагрузка не критична: не вышло — текст найдётся при открытии.
     }

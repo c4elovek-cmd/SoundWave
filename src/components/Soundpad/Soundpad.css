@@ -318,6 +318,13 @@
   color: var(--text-primary);
 }
 
+/* Повтор включён: кнопка подсвечена, состояние видно с первого взгляда */
+.sp-btn.sp-loop-on {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
 .sp-btn.secondary:hover:not(:disabled) {
   border-color: var(--text-disabled);
   background: var(--bg-hover);

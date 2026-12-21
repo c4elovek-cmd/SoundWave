@@ -185,7 +185,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   isLoggedIn: false,
   currentUser: null,
-  setLoggedIn: (isLoggedIn, currentUser) => set({ isLoggedIn, currentUser }),
+  setLoggedIn: (isLoggedIn, currentUser) =>
+    set(
+      isLoggedIn
+        ? { isLoggedIn, currentUser }
+        : {
+            isLoggedIn: false,
+            currentUser: null,
+            // Данные прошлого аккаунта не должны оставаться в интерфейсе.
+            likedTracks: [],
+            pendingLikes: [],
+            uploadedTracks: [],
+            playlists: [],
+            likeError: null,
+          }
+    ),
 
   likedTracks: [],
   pendingLikes: [],
@@ -225,18 +239,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ likeError: res?.error ?? "Не удалось изменить лайк" });
       return;
     }
-    set({
+    // Функциональное обновление от актуального состояния: параллельные
+    // лайки разных треков не должны затирать друг друга.
+    set((prev) => ({
       likeError: null,
       likedTracks: liked
-        ? state.likedTracks.filter((item) => item.id !== track.id)
-        : [track, ...state.likedTracks],
+        ? prev.likedTracks.filter((item) => item.id !== track.id)
+        : prev.likedTracks.some((item) => item.id === track.id)
+          ? prev.likedTracks
+          : [track, ...prev.likedTracks],
       // Лайк ещё не появится в ответе API — запоминаем его отдельно.
       pendingLikes: liked
-        ? state.pendingLikes.filter((item) => item.id !== track.id)
-        : state.pendingLikes.some((item) => item.id === track.id)
-          ? state.pendingLikes
-          : [track, ...state.pendingLikes],
-    });
+        ? prev.pendingLikes.filter((item) => item.id !== track.id)
+        : prev.pendingLikes.some((item) => item.id === track.id)
+          ? prev.pendingLikes
+          : [track, ...prev.pendingLikes],
+    }));
   },
 
   sidebarCollapsed: false,

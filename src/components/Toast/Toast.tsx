@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { X, CheckCircle, WarningCircle, Info } from "../../lib/icons";
 import { useToastStore } from "../../stores/toastStore";
 import "./Toast.css";
@@ -8,12 +7,9 @@ export default function ToastHost() {
   const toasts = useToastStore((s) => s.toasts);
   const dismiss = useToastStore((s) => s.dismiss);
 
-  useEffect(() => {
-    // Плашки живут поверх окна, но не мешают кликать по приложению.
-    const stop = (e: MouseEvent) => e.stopPropagation();
-    document.addEventListener("mousedown", stop, true);
-    return () => document.removeEventListener("mousedown", stop, true);
-  }, []);
+  // Клики сквозь плашки не проходят за счёт pointer-events в CSS
+  // (.toast-host — none, .toast — auto). Глобальный перехват mousedown
+  // здесь ломал onMouseDown у модалок и middleReset в настройках.
 
   if (!toasts.length) return null;
 

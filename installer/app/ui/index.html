@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Установка SoundWave</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body data-state="loading">
+  <header class="titlebar" data-tauri-drag-region>
+    <div class="tb-brand" data-tauri-drag-region>
+      <svg class="tb-mark" viewBox="0 0 22 22" aria-hidden="true">
+        <rect x="1" y="8" width="2.4" height="6" rx="1.2" />
+        <rect x="5.4" y="5" width="2.4" height="12" rx="1.2" />
+        <rect x="9.8" y="2" width="2.4" height="18" rx="1.2" />
+        <rect x="14.2" y="6" width="2.4" height="10" rx="1.2" />
+        <rect x="18.6" y="9" width="2.4" height="4" rx="1.2" />
+      </svg>
+      <span class="tb-name">SoundWave</span>
+      <span class="tb-sep"></span>
+      <span class="tb-hint">Установка</span>
+    </div>
+    <div class="tb-actions">
+      <button class="tb-btn" id="btn-min" title="Свернуть" aria-label="Свернуть">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="5.5" width="8" height="1.2" rx="0.6" /></svg>
+      </button>
+      <button class="tb-btn tb-close" id="btn-close" title="Закрыть" aria-label="Закрыть">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke-width="1.3" stroke-linecap="round" /></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="brand">
+      <div class="brand-glow" aria-hidden="true"></div>
+      <svg class="wave" viewBox="0 0 168 88" aria-hidden="true">
+        <defs>
+          <linearGradient id="waveGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#ff9a4d" />
+            <stop offset="1" stop-color="#ff5500" />
+          </linearGradient>
+        </defs>
+        <g fill="url(#waveGrad)">
+          <rect class="bar" style="--d:0s"   x="0"    y="37"   width="5" height="14" rx="2.5" />
+          <rect class="bar" style="--d:.18s" x="8"    y="31"   width="5" height="26" rx="2.5" />
+          <rect class="bar" style="--d:.36s" x="16"   y="22"   width="5" height="44" rx="2.5" />
+          <rect class="bar" style="--d:.54s" x="24"   y="15"   width="5" height="58" rx="2.5" />
+          <rect class="bar" style="--d:.72s" x="32"   y="9"    width="5" height="70" rx="2.5" />
+          <rect class="bar" style="--d:.9s"  x="40"   y="21"   width="5" height="46" rx="2.5" />
+          <rect class="bar" style="--d:.08s" x="48"   y="30"   width="5" height="28" rx="2.5" />
+          <rect class="bar" style="--d:.26s" x="56"   y="24"   width="5" height="40" rx="2.5" />
+          <rect class="bar" style="--d:.44s" x="64"   y="13"   width="5" height="62" rx="2.5" />
+          <rect class="bar" style="--d:.62s" x="72"   y="18"   width="5" height="52" rx="2.5" />
+          <rect class="bar" style="--d:.8s"  x="80"   y="27"   width="5" height="34" rx="2.5" />
+          <rect class="bar" style="--d:.98s" x="88"   y="22"   width="5" height="44" rx="2.5" />
+          <rect class="bar" style="--d:.14s" x="96"   y="11"   width="5" height="66" rx="2.5" />
+          <rect class="bar" style="--d:.32s" x="104"  y="20"   width="5" height="48" rx="2.5" />
+          <rect class="bar" style="--d:.5s"  x="112"  y="29"   width="5" height="30" rx="2.5" />
+          <rect class="bar" style="--d:.68s" x="120"  y="16"   width="5" height="56" rx="2.5" />
+          <rect class="bar" style="--d:.86s" x="128"  y="10"   width="5" height="68" rx="2.5" />
+          <rect class="bar" style="--d:.05s" x="136"  y="23"   width="5" height="42" rx="2.5" />
+          <rect class="bar" style="--d:.23s" x="144"  y="31"   width="5" height="26" rx="2.5" />
+          <rect class="bar" style="--d:.41s" x="152"  y="26"   width="5" height="36" rx="2.5" />
+          <rect class="bar" style="--d:.59s" x="160"  y="36"   width="5" height="16" rx="2.5" />
+        </g>
+      </svg>
+
+      <h2 class="brand-title">SoundWave</h2>
+      <p class="brand-sub">Плеер SoundCloud с текстами песен, караоке и&nbsp;Discord&nbsp;Rich&nbsp;Presence</p>
+
+      <div class="brand-foot">
+        <span class="pill" id="ver-badge">v—</span>
+        <span class="dot">Windows 10 / 11</span>
+      </div>
+    </aside>
+
+    <section class="panel">
+      <div class="screen" id="screen-form">
+        <p class="eyebrow">Установка</p>
+        <h1>SoundWave для Windows</h1>
+        <p class="lead">Приложение установится в папку, которую вы выберете — подойдёт любой диск.</p>
+
+        <label class="field-label" for="dir-box">Папка установки</label>
+        <div class="path-row">
+          <div class="path-box" id="dir-box" title=""></div>
+          <button class="btn ghost" id="btn-browse">Обзор…</button>
+        </div>
+
+        <div class="note" id="prev-note" hidden>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l6.2 11.4H1.8L8 1.8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M8 6.4v3.2M8 11.6v.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          <span id="prev-text"></span>
+        </div>
+
+        <div class="options">
+          <label class="option">
+            <input type="checkbox" id="opt-desktop" checked />
+            <span class="check" aria-hidden="true"></span>
+            <span class="opt-text">Ярлык на рабочем столе</span>
+          </label>
+          <label class="option">
+            <input type="checkbox" id="opt-menu" checked />
+            <span class="check" aria-hidden="true"></span>
+            <span class="opt-text">Ярлык в меню «Пуск»</span>
+          </label>
+        </div>
+
+        <footer class="actions">
+          <span class="meta" id="meta-size">Windows 10/11</span>
+          <button class="btn primary" id="btn-install">Установить</button>
+        </footer>
+      </div>
+
+      <div class="screen" id="screen-progress">
+        <p class="eyebrow">Установка</p>
+        <h1>Устанавливаем SoundWave</h1>
+        <p class="lead" id="step-text">Подготовка…</p>
+
+        <div class="track"><div class="bar-fill" id="bar"></div></div>
+
+        <ul class="steps" id="steps"></ul>
+
+        <footer class="actions">
+          <span class="meta">Не закрывайте окно</span>
+          <span class="meta" id="percent">0%</span>
+        </footer>
+      </div>
+
+      <div class="screen" id="screen-done">
+        <div class="done-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <h1>Готово</h1>
+        <p class="lead">SoundWave <span id="done-version"></span> установлен в</p>
+        <p class="done-path" id="done-path"></p>
+        <p class="done-hint" id="done-hint"></p>
+
+        <label class="option option-inline">
+          <input type="checkbox" id="opt-run" checked />
+          <span class="check" aria-hidden="true"></span>
+          <span class="opt-text">Запустить SoundWave</span>
+        </label>
+
+        <footer class="actions">
+          <span class="meta" id="done-meta">Ярлыки созданы</span>
+          <button class="btn primary" id="btn-finish">Завершить</button>
+        </footer>
+      </div>
+
+      <div class="screen" id="screen-error">
+        <p class="eyebrow">Ошибка</p>
+        <h1>Не удалось установить</h1>
+        <p class="lead">Приложение не установилось. Ниже — причина.</p>
+        <div class="error-box" id="error-text"></div>
+
+        <footer class="actions actions-wrap">
+          <button class="btn ghost" id="btn-back">Назад</button>
+          <button class="btn primary" id="btn-admin">Запустить от администратора</button>
+        </footer>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

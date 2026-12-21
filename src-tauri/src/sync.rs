@@ -92,6 +92,6 @@ fn apply_session(app: &AppHandle, cookies: &str) {
     if cookies.is_empty() {
         let _ = app.emit("logged-out", ());
     } else {
-        let _ = app.emit("auth-success", cookies.to_string());
+        let _ = app.emit_to("main", "auth-success", cookies.to_string());
     }
 }

@@ -18,6 +18,9 @@ use crate::soundcloud::BROWSER_UA;
 const GENIUS_ORIGIN: &str = "https://genius.com";
 const GENIUS_TIMEOUT: Duration = Duration::from_secs(12);
 const GENIUS_CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Промах кэшируем короче: правила поиска меняются, и устаревшее «не
+/// найдено» не должно держаться столько же, сколько найденный текст.
+const MISS_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const GENIUS_CACHE_LIMIT: usize = 200;
 
 const LRCLIB_API: &str = "https://lrclib.net/api/search";
@@ -112,8 +115,27 @@ type Cache = Mutex<HashMap<String, (Value, Instant)>>;
 static PLAIN_CACHE: Lazy<Cache> = Lazy::new(|| Mutex::new(HashMap::new()));
 static SYNC_CACHE: Lazy<Cache> = Lazy::new(|| Mutex::new(HashMap::new()));
 
+/// Сбросить кэши текстов и таймингов: следующий запрос пойдёт в сеть.
+///
+/// Нужно кнопке «Попробовать снова»: иначе поиск вернёт то же запомненное
+/// «не найдено», и повтор ничего не изменит.
+pub fn clear_caches() {
+    if let Ok(mut cache) = PLAIN_CACHE.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = SYNC_CACHE.lock() {
+        cache.clear();
+    }
+    // Повтор нажал человек: если источник отдыхал после 429, пауза могла быть
+    // длинной (до часа), и поиск молча шёл только по запасному LRCLIB.
+    // Явный повтор должен снова попробовать все источники.
+    if let Ok(mut cooldown) = REQUEST_COOLDOWN.lock() {
+        cooldown.clear();
+    }
+}
+
 static HTTP: Lazy<reqwest::Client> = Lazy::new(|| {
-    reqwest::Client::builder()
+    crate::net::builder()
         .user_agent(BROWSER_UA)
         .timeout(GENIUS_TIMEOUT)
         .build()
@@ -124,6 +146,15 @@ static HTTP: Lazy<reqwest::Client> = Lazy::new(|| {
 /// его не трогаем.
 static REQUEST_COOLDOWN: Lazy<Mutex<HashMap<String, Instant>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Резервный загрузчик страниц Genius через встроенный WebView2.
+pub type GeniusPageFallback = Box<
+    dyn Fn(String, String) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<PlainLyrics>> + Send>,
+        >
+        + Send
+        + Sync,
+>;
 
 /// Сколько секунд источник просит не трогать после ответа 429.
 ///
@@ -214,8 +245,13 @@ fn month_number(name: &str) -> Option<i64> {
 
 /// Поставить источнику паузу после ответа 429.
 fn cool_down_source(source: &str, headers: &reqwest::header::HeaderMap) {
-    let seconds = retry_after_seconds(headers);
-    let until = std::time::Instant::now() + Duration::from_secs(seconds);
+    cool_down_source_secs(source, retry_after_seconds(headers));
+}
+
+/// Пауза источника на заданное число секунд: без `Retry-After` (403 от
+/// Cloudflare) заголовка нет, а передохнуть всё равно нужно.
+fn cool_down_source_secs(source: &str, seconds: u64) {
+    let until = std::time::Instant::now() + Duration::from_secs(seconds.clamp(1, 3600));
     if let Ok(mut guard) = REQUEST_COOLDOWN.lock() {
         guard.insert(source.to_string(), until);
     }
@@ -265,6 +301,20 @@ static RE_HASHTAG: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?:^|\s)#\S+").unwrap
 static RE_TAIL_WORDS: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\s*\b(remix|prod|edit|version|live|bootleg|mix|demo)\b.*$").unwrap()
 });
+/// Жанровая пометка в конце перезалива — дополнительный поисковый вариант,
+/// а не замена исходного названия: песня сама может называться «Hardtekk».
+static RE_STYLE_TAIL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\s+(?:hardtekk|hardstyle|tekk)\s*$").unwrap()
+});
+/// Усиление баса не меняет название песни и само по себе не меняет темп.
+/// Снимаем только отдельную хвостовую пометку, сохраняя исходный вариант.
+static RE_BASS_TAIL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\s+(?:bass\s*boost(?:ed)?|bassbust|бас+\s*буст(?:ед)?)\s*$").unwrap()
+});
+/// Скобочная пометка версии не должна исчезать при проверке оригинала.
+static RE_GENIUS_VERSION_HINT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:version|версия|remix|ремикс|mix|edit|live|demo|cover|phonk|acoustic|instrumental|english|russian|belarusian|белорусски|английски|русски)\b").unwrap()
+});
 
 /// Приписки, которыми перезаливают трек с изменённым темпом или частотой.
 ///
@@ -294,12 +344,36 @@ static RE_TEMPO_MARK: Lazy<Regex> = Lazy::new(|| {
     .unwrap()
 });
 
-/// Трек — переработанная версия (speed up, slowed, reverb и т. п.).
+/// Версии, у которых караоке заведомо разъедется со звуком.
+///
+/// Список намеренно узкий: только то, что реально меняет темп или ритм.
+/// «Reverb», «bass boost», «8D» и множители вроде «1.2x» сами по себе темп не
+/// трогают — тайминги оригинала к ним подходят, караоке включаем.
+static RE_KARAOKE_UNSAFE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?ix)
+        \b(?:
+            slowed
+          | daycore
+          | nightcore
+          | speed \s* up
+          | sped \s* up
+          | speedup
+          | hyperpop
+          | glitchcore
+          | chopped \s* (?: and | & | n )? \s* screwed
+        )\b
+        ",
+    )
+    .unwrap()
+});
+
+/// Трек — переработанная версия (speed up, slowed, nightcore и т. п.).
 ///
 /// У неё другой темп, поэтому тайминги оригинала не подходят: строки
 /// караоке разъезжаются со звуком.
 pub fn is_tempo_modified(title: &str) -> bool {
-    RE_TEMPO_MARK.is_match(title)
+    RE_KARAOKE_UNSAFE.is_match(title)
 }
 
 /// Название без приписок про темп и частоту.
@@ -329,9 +403,32 @@ static RE_LABELLED: Lazy<Regex> = Lazy::new(|| Regex::new(
 /// Приводит название и имя артиста к сравнимому виду.
 pub fn normalize_text(value: &str) -> String {
     let lowered = value.to_lowercase();
-    let without_brackets = RE_PAREN.replace_all(&lowered, " ");
+    // Русский и украинский тексты различаются только орфографией
+    // («гимн украины» / «гімн україни»), а источники пишут название в любой
+    // из них. Сравниваем без этих различий: українські «і», «ї» читаются как
+    // русское «и», «є» — как «е», «ґ» — как «г». «ы» не трогаем: для русского
+    // текста это отдельная буква, а украинское «україни» и так сходится к
+    // русскому «украины».
+    let folded: String = lowered
+        .chars()
+        .map(|ch| match ch {
+            'і' | 'ї' => 'и',
+            'є' => 'е',
+            'ґ' => 'г',
+            other => other,
+        })
+        .collect();
+    let without_brackets = RE_PAREN.replace_all(&folded, " ");
     let only_words = RE_NON_WORD.replace_all(&without_brackets, " ");
     RE_SPACES.replace_all(&only_words, " ").trim().to_string()
+}
+
+/// Вариант normalize_text для сравнения двух записей, а не для поисковых
+/// запросов: дополнительно сходит русское «ы» к «и». В запрос такое
+/// отправлять нельзя («ШИПЫ» превратится в «шипи»), но при сопоставлении
+/// «украины» и «украини» это одна и та же орфография одного слова.
+fn normalize_for_match(value: &str) -> String {
+    normalize_text(value).replace('ы', "и")
 }
 
 /// Кириллица в латиницу: страницы Genius часто озаглавлены транслитерацией
@@ -580,8 +677,20 @@ fn extract_genius_lyrics(html: &str) -> String {
             break;
         };
 
+        // Маркер может оказаться не внутри <div> (например, в <span> после
+        // уже закрытого div): тогда end <= start. Без проверки from не
+        // сдвигался бы, и цикл находил бы тот же маркер бесконечно.
+        if end <= start {
+            from = start + marker.len();
+            continue;
+        }
+
         chunks.push(html[tag_start..end].to_string());
         from = end;
+        // Защита от огромного числа блоков в подсунутом HTML.
+        if chunks.len() >= 64 {
+            break;
+        }
     }
 
     let mut text = chunks.join("\n");
@@ -635,12 +744,31 @@ pub fn title_variants(title: &str) -> Vec<String> {
 
     let cleaned = clean_title(title);
     add(cleaned.clone());
+    add(RE_STYLE_TAIL.replace(&cleaned, "").trim().to_string());
+    add(RE_BASS_TAIL.replace(&cleaned, "").trim().to_string());
+
+    // Украинская орфография: «Гимн УКРАИНЫ» на LRCLIB лежит как
+    // «Гімн України», и поиск по русской записи его не находит. Вариант
+    // ставим сразу после чистого названия — раньше мусорных запросов
+    // по отдельным словам, чтобы он успевал внутри бюджета караоке.
+    if let Some(ua) = ukrainian_variant(&cleaned) {
+        add(ua);
+    }
 
     // «Артист - Песня»: песня обычно после тире.
     let parts: Vec<&str> = RE_DASH_SPLIT.split(&cleaned).collect();
     if parts.len() > 1 {
         add(parts[parts.len() - 1].to_string());
         add(parts[0].to_string());
+    }
+
+    // Дефис без пробелов — тот же случай, но записанный слитно:
+    // «sometimes-mattyeux, princess chelsea». Без этой развилки в вариантах
+    // нет ни «sometimes», ни «mattyeux», LRCLIB ищет только целую строку
+    // (такого названия у него нет) и тайминги не находятся вовсе.
+    if let Some((before, after)) = cleaned.split_once('-') {
+        add(before.trim().to_string());
+        add(after.trim().to_string());
     }
 
     // Хвост вроде «remix», «prod», «live», «bootleg».
@@ -725,6 +853,40 @@ pub fn artist_variants(artist: &str) -> Vec<String> {
     variants
 }
 
+/// Исполнители, перечисленные в самом названии перед дефисом:
+/// «LONOWN, Asenssia - addiction» → «LONOWN, Asenssia», «LONOWN», «Asenssia».
+///
+/// Перезаливы SoundCloud часто теряют исполнителя из тега (там ник
+/// загрузчика), но сохраняют его в названии. Точка входа — только явный
+/// список из нескольких имён: «Песня - Артист» так не выглядит, а запрос
+/// по названию песни как по артисту только сжигает лимит.
+fn artists_from_credits(title: &str) -> Vec<String> {
+    let Some((head, _)) = title.split_once(" - ") else {
+        return Vec::new();
+    };
+
+    let head = head.trim();
+    if head.is_empty() || head.chars().count() > 60 {
+        return Vec::new();
+    }
+
+    let lowered = head.to_lowercase();
+    let multiple = head.contains(',') || head.contains('&') || lowered.contains(" x ");
+    if !multiple {
+        return Vec::new();
+    }
+
+    let mut result = vec![head.to_string()];
+    for part in head.split([',', '&']) {
+        let part = part.trim();
+        if part.chars().count() >= 2 && !result.iter().any(|v| v == part) {
+            result.push(part.to_string());
+        }
+    }
+
+    result
+}
+
 /// Исполнитель, названный прямо в названии трека: «RANE/ШИПЫ ONDA ANDAR
 /// #2016» → «шипы onda andar», «Песня - Артист» → «артист». Нужно, чтобы
 /// короткий запрос вроде «RANE» не подхватывал чужую песню с тем же словом,
@@ -762,6 +924,76 @@ fn artist_from_title(title: &str) -> Option<String> {
     }
 
     None
+}
+
+/// Латинское название песни в начале трека и русское пояснение после него:
+/// «Superfresh Деньги падают с небес (larp vers)» → «superfresh».
+///
+/// Перезаливы пишут так часто: латиницей само название, а следом перевод
+/// припева или пометка версии. Genius хранит только название («SUPERFRESH»
+/// от ELLA), слов русского хвоста там нет вовсе, и обычное сравнение слов
+/// даёт слабое совпадение — текст не находится.
+///
+/// Возвращаем первое слово, только если остаток названия действительно
+/// русский: иначе «truth yandere^^ (ultra slowed)» тоже прошёл бы.
+fn latin_prefix_of_title(title: &str) -> Option<String> {
+    let normalized = normalize_text(title);
+    let mut words = normalized.split_whitespace();
+    let first = words.next()?;
+
+    // Название латиницей: «superfresh», «VHS», «Super Mario».
+    if first.chars().count() < 4 || !first.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+
+    let mut cyrillic = 0;
+    let mut latin = 0;
+    for word in words {
+        for ch in word.chars() {
+            if ch.is_ascii_alphabetic() {
+                latin += 1;
+            } else if ch.is_alphabetic() {
+                cyrillic += 1;
+            }
+        }
+    }
+
+    // Пояснение должно быть в основном русским. Короткая латинская пометка
+    // версии («prod», «remix») не мешает — после нормализации скобки уже
+    // отброшены, поэтому хвост вроде «larp vers» сюда не попадает.
+    if cyrillic < 6 || latin >= cyrillic {
+        return None;
+    }
+
+    Some(first.to_string())
+}
+
+/// Исполнители, названные в самом названии трека: «sometimes-mattyeux,
+/// princess chelsea» → «mattyeux», «princess chelsea».
+///
+/// Отличие от `artist_from_title`: там имя склеивается в одну строку без
+/// запятых, и для LRCLIB такой запрос ничего не находит. Здесь участники
+/// возвращаются по отдельности, чтобы искать по каждому.
+fn artists_from_title(title: &str) -> Vec<String> {
+    let raw = title.trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+
+    // Часть после дефиса или слэша — там перезаливы пишут исполнителя.
+    let tail = raw
+        .rsplit_once('-')
+        .map(|(_, after)| after)
+        .or_else(|| raw.split('/').nth(1))
+        .unwrap_or("");
+
+    let mut result: Vec<String> = Vec::new();
+    for part in artist_parts(tail) {
+        if part.chars().count() >= 3 && !result.contains(&part) {
+            result.push(part);
+        }
+    }
+    result
 }
 
 /// Кандидаты названия из описания трека.
@@ -961,6 +1193,110 @@ fn artist_names_match(left: &str, right: &str) -> bool {
             .any(|a| right_parts.iter().any(|b| same_words(a, b)))
 }
 
+/// Слитное название из соседних коротких слов: «bye bye» → «byebye».
+/// Не склеиваем произвольные длинные слова или части ника исполнителя.
+fn compact_title_matches(raw_title: &str, song_title: &str) -> bool {
+    if !(6..=12).contains(&song_title.len())
+        || !song_title.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    // Содержимое скобок — пояснение, не название. Удаляем его, оставляя
+    // разделитель: два «bye» по разные стороны скобок не станут соседями.
+    let mut outside = String::new();
+    let mut depth = 0usize;
+    for c in raw_title.chars() {
+        match c {
+            '(' | '[' | '{' => {
+                if depth == 0 { outside.push('|'); }
+                depth += 1;
+            }
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 { outside.push('|'); }
+            }
+            _ if depth == 0 => outside.push(c),
+            _ => {}
+        }
+    }
+    outside.split(|c: char| matches!(c, '/' | '-' | '–' | '—' | '|'))
+        .any(|piece| {
+            let normalized = normalize_text(piece);
+            let words: Vec<&str> = normalized.split_whitespace().collect();
+            (2..=4).any(|count| {
+                words.windows(count).any(|window| {
+                    window.iter().all(|word| {
+                        (2..=3).contains(&word.len()) && word.chars().all(|c| c.is_ascii_alphabetic())
+                    }) && window.concat() == song_title
+                })
+            })
+        })
+}
+
+/// Искажённый стилизованный ник, явно указанный в названии перезалива.
+/// Буквенную основу и цифровой суффикс сравниваем отдельно: не даём
+/// «emosl4t123» совпасть с «emoslut666» только за счёт похожих букв.
+/// Используется только вместе с точным компактным названием песни.
+fn stylized_artist_word_matches(left: &str, right: &str) -> bool {
+    let split = |word: &str| -> Option<(String, String)> {
+        if !word.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let stem = word.trim_end_matches(|c: char| c.is_ascii_digit());
+        let suffix = &word[stem.len()..];
+        if stem.len() < 6 || suffix.len() < 3 {
+            return None;
+        }
+        let mut decoded = String::new();
+        for c in stem.chars() {
+            decoded.push(match c {
+                '0' => 'o', '1' => 'i', '3' => 'e', '4' => 'a',
+                '5' => 's', '7' => 't',
+                c if c.is_ascii_alphabetic() => c,
+                _ => return None,
+            });
+        }
+        Some((decoded, suffix.to_string()))
+    };
+    let (Some((left_stem, left_suffix)), Some((right_stem, right_suffix))) =
+        (split(left), split(right))
+    else {
+        return false;
+    };
+    left_suffix.len() == right_suffix.len()
+        && one_typo_apart(&left_suffix, &right_suffix, 3)
+        && one_typo_apart(&left_stem, &right_stem, 6)
+}
+
+/// Перевод может быть приписан исходному артисту, а не Genius Translations.
+/// Проверяем пометки в скобках и суффикс URL, не само слово в имени песни.
+fn genius_translation_page(song: &Value) -> bool {
+    let title = song.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    let url = song.get("url").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+    RE_PAREN.find_iter(title).any(|part| {
+        let part = part.as_str().to_lowercase();
+        part.split(|c: char| !c.is_alphanumeric())
+            .any(|word| GENIUS_TRANSLATION_MARKERS.contains(&word))
+    }) || GENIUS_TRANSLATION_MARKERS.iter().any(|marker| {
+        if !url.ends_with(&format!("-{marker}-lyrics")) {
+            return false;
+        }
+        // «Lost in Translation» — самостоятельная песня. Метка URL должна
+        // добавлять перевод к названию, а не повторять его последнее слово.
+        let normalized_title = normalize_text(title);
+        if normalized_title.split_whitespace().last() != Some(*marker) {
+            return true;
+        }
+        let title_mentions = normalized_title.split_whitespace().filter(|word| word == marker).count();
+        let artist = song.get("primary_artist").and_then(|a| a.get("name"))
+            .and_then(|name| name.as_str()).unwrap_or("");
+        let artist_mentions = normalize_text(artist).split_whitespace().filter(|word| word == marker).count();
+        let url_mentions = url.rsplit('/').next().unwrap_or("").split('-')
+            .filter(|word| word == marker).count();
+        url_mentions > title_mentions + artist_mentions
+    })
+}
+
 /// Насколько результат поиска похож на нужный трек.
 fn score_genius_song(song: &Value, titles: &[String], artists: &[String]) -> i32 {
     let raw_song_title = song
@@ -1002,7 +1338,12 @@ fn score_genius_song(song: &Value, titles: &[String], artists: &[String]) -> i32
         .iter()
         .any(|want_artist| artist_names_match(raw_song_artist, want_artist));
 
-    // Перевод на другой язык — берём только если артист совпал.
+    // Перевод, отмеченный страницей, не подменяет оригинал даже тогда,
+    // когда Genius приписал его тому же исполнителю.
+    if genius_translation_page(song) {
+        return -100;
+    }
+    // Отдельные каталоги переводов — только при явном запросе этого артиста.
     let is_translation = song_artist.starts_with("genius ")
         && GENIUS_TRANSLATION_MARKERS
             .iter()
@@ -1085,7 +1426,21 @@ fn score_genius_song(song: &Value, titles: &[String], artists: &[String]) -> i32
         .map(|t| numeral_equivalent(t, raw_song_title))
         .unwrap_or(false);
 
-    let title_best = if numeral_eq {
+    // «Superfresh Деньги падают с небес (larp vers)»: страница Genius названа
+    // ровно первым словом трека, а остальные слова — русское пояснение,
+    // которого на странице нет. Это точное название, а не совпадение по
+    // общему слову.
+    let title_prefix = titles
+        .first()
+        .and_then(|title| latin_prefix_of_title(title));
+    let prefix_paged = title_prefix
+        .as_ref()
+        .is_some_and(|prefix| &song_title == prefix);
+
+    let compact_title = titles.first()
+        .is_some_and(|title| compact_title_matches(title, &song_title));
+
+    let title_best = if numeral_eq || prefix_paged || compact_title {
         10
     } else {
         want_titles
@@ -1118,6 +1473,7 @@ fn score_genius_song(song: &Value, titles: &[String], artists: &[String]) -> i32
             .split(' ')
             .filter(|w| w.chars().count() >= 4)
             .collect();
+        let artist_single_word = song_artist.split_whitespace().count() == 1;
         let artist_words: Vec<&str> = song_artist
             .split(' ')
             .filter(|w| w.chars().count() >= 4)
@@ -1126,7 +1482,17 @@ fn score_genius_song(song: &Value, titles: &[String], artists: &[String]) -> i32
         if !title_words.is_empty() && !artist_words.is_empty() && title_best > 0 {
             let matched = artist_words
                 .iter()
-                .filter(|aw| title_words.iter().any(|tw| artist_word_similar(tw, aw)))
+                .filter(|aw| title_words.iter().any(|tw| {
+                    if compact_title {
+                        artist_single_word && (tw == *aw
+                            || stylized_artist_word_matches(tw, aw)
+                            || (!tw.chars().any(|c| c.is_ascii_digit())
+                                && !aw.chars().any(|c| c.is_ascii_digit())
+                                && artist_word_similar(tw, aw)))
+                    } else {
+                        artist_word_similar(tw, aw)
+                    }
+                }))
                 .count();
             if matched as f32 / artist_words.len() as f32 >= 0.5 {
                 score += 8;
@@ -1180,6 +1546,10 @@ fn score_genius_song(song: &Value, titles: &[String], artists: &[String]) -> i32
     let artist_confident = artist_matched
         || artist_named_in_title
         || numeral_eq
+        // Название страницы — ровно латинское название из трека, остальное
+        // русское пояснение: сравнивать больше нечего, артиста в данных
+        // перезалива нет вовсе.
+        || prefix_paged
         || (title_artist.is_some() && artist_consistent);
 
     if !artist_confident {
@@ -1207,47 +1577,318 @@ fn score_genius_song(song: &Value, titles: &[String], artists: &[String]) -> i32
     score
 }
 
+/// Скачать страницу или API-ответ Genius системным curl.
+///
+/// Cloudflare у Genius помечает запросы reqwest как бота (`cf-mitigated:
+/// challenge`, 403) — дело в отпечатке TLS/HTTP2, браузерные заголовки не
+/// помогают: проверено h1/h2 и rustls/native-tls. Тот же адрес curl получает
+/// с кодом 200, поэтому основной транспорт — curl, а reqwest остаётся
+/// запасным, если curl в системе недоступен.
+async fn fetch_genius_curl(url: &str, as_json: bool) -> Result<(u16, String), String> {
+    let accept = if as_json {
+        "application/json"
+    } else {
+        "text/html,application/xhtml+xml"
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "soundwave-genius-{}-{stamp}.out",
+        std::process::id()
+    ));
+    let path_arg = path.to_string_lossy().to_string();
+
+    let mut curl = tokio::process::Command::new("curl.exe");
+    #[cfg(windows)]
+    {
+        // 28.11.2026: без CREATE_NO_WINDOW curl.exe получал собственную консоль,
+        // и при каждом запросе к Genius на экране мигало чёрное окно.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        curl.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = curl
+        .arg("-sS")
+        .arg("--compressed")
+        .arg("--max-time")
+        .arg("25")
+        .arg("-A")
+        .arg(BROWSER_UA)
+        .arg("-H")
+        .arg("Accept-Language: ru-RU,ru;q=0.9,en;q=0.8")
+        .arg("-H")
+        .arg(format!("Accept: {accept}"))
+        .arg("-H")
+        .arg("Referer: https://genius.com/")
+        .arg("-o")
+        .arg(&path_arg)
+        .arg("-w")
+        .arg("%{http_code}")
+        .arg(url)
+        .output()
+        .await
+        .map_err(|e| format!("curl недоступен: {e}"))?;
+
+    let code = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<u16>()
+        .unwrap_or(0);
+    let body = tokio::fs::read(&path)
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let _ = tokio::fs::remove_file(&path).await;
+
+    if code == 0 {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("curl не ответил: {}", stderr.trim()));
+    }
+
+    Ok((code, body))
+}
+
+/// Один запрос к Genius: сначала curl, при его отсутствии — reqwest.
+async fn fetch_genius_once(url: &str, as_json: bool) -> Result<(u16, String), String> {
+    match fetch_genius_curl(url, as_json).await {
+        Ok(pair) => Ok(pair),
+        Err(curl_error) => {
+            let request = HTTP
+                .get(url)
+                .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
+                .header("Referer", "https://genius.com/")
+                .header(
+                    "Accept",
+                    if as_json {
+                        "application/json"
+                    } else {
+                        "text/html,application/xhtml+xml"
+                    },
+                );
+
+            match request.send().await {
+                Ok(response) => {
+                    let code = response.status().as_u16();
+                    let body = response
+                        .text()
+                        .await
+                        .map_err(|e| format!("не удалось прочитать ответ Genius: {e}"))?;
+                    Ok((code, body))
+                }
+                Err(error) => Err(format!("{curl_error}; reqwest: {error}")),
+            }
+        }
+    }
+}
+
 /// Запрос к Genius: JSON для поиска, HTML для страницы песни.
 async fn fetch_genius(url: &str, as_json: bool) -> Result<String, String> {
-    let mut request = HTTP.get(url);
-    request = request.header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8");
-    request = request.header("Referer", "https://genius.com/");
-    request = request.header(
-        "Accept",
-        if as_json {
-            "application/json"
+    // Cloudflare у Genius отвечает 403 «на всякий случай» и снимает запрет
+    // через секунду-две: тот же запрос сразу после отказа проходит. Повторы
+    // экономят весь поиск — раньше первый 403 глушил Genius до конца запроса,
+    // и текст находился только у LRCLIB (то есть почти никогда для перезаливов).
+    let mut last_error = String::from("Genius не ответил");
+
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(400 * attempt)).await;
+        }
+
+        let (code, body) = match fetch_genius_once(url, as_json).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                last_error = error;
+                continue;
+            }
+        };
+
+        if code == 429 {
+            // Genius начинает отвечать 429 после десятка запросов подряд; без
+            // паузы остальные варианты названия жгут лимит впустую.
+            cool_down_source_secs("genius", 300);
+            return Err("Genius ограничил частоту запросов".to_string());
+        }
+
+        // 403 и 503 здесь — проверка Cloudflare, а не «страницы нет».
+        if code == 403 || code == 503 {
+            last_error = format!("Genius отклонил запрос ({code})");
+            continue;
+        }
+
+        if !(200..300).contains(&code) {
+            return Err(format!("Genius ответил {code}"));
+        }
+
+        return Ok(body);
+    }
+
+    // Три отказа подряд: короткая пауза источнику, чтобы следующие треки не
+    // бились в ту же стену, и переход на запасной LRCLIB.
+    cool_down_source_secs("genius", 45);
+    Err(last_error)
+}
+
+/// Для однословного названия ник загрузчика не подтверждает артиста.
+/// Допускаем проверку страницы по описанию только при полном совпадении
+/// очищенного названия, не по отдельному слову или похожему имени.
+fn genius_description_candidate(song: &Value, title: &str) -> bool {
+    if genius_translation_page(song) {
+        return false;
+    }
+    let song_title = song.get("title").and_then(Value::as_str).unwrap_or("");
+    // Дополнительная проверка описанием предназначена для оригинала, а не
+    // для другой языковой/ремикс-версии с парой общих строк припева.
+    // Обычный поиск явно указанной версии остаётся на прежнем скоринге.
+    if RE_PAREN.find_iter(song_title).any(|part| {
+        RE_GENIUS_VERSION_HINT.is_match(part.as_str()) || is_tempo_modified(part.as_str())
+    }) {
+        return false;
+    }
+    let song_artist = song.get("primary_artist").and_then(|a| a.get("name"))
+        .and_then(Value::as_str).unwrap_or("");
+    if song_artist.to_lowercase().starts_with("genius ") {
+        return false;
+    }
+    if artist_from_title(title).is_some_and(|a| !artist_names_match(song_artist, &a)) {
+        return false;
+    }
+    let cleaned = clean_title(title);
+    let cleaned = RE_BASS_TAIL.replace(&cleaned, "");
+    let cleaned = RE_STYLE_TAIL.replace(&cleaned, "");
+    let cleaned = normalize_text(&strip_tempo_marks_all(&cleaned));
+    !cleaned.is_empty() && cleaned == normalize_text(song_title)
+}
+
+/// Строки, похожие на текст песни, из описания SoundCloud. Не включаем
+/// URL, хэштеги и короткие рекламные фразы: они могут только породить
+/// поисковых кандидатов, но не являются подтверждением результата.
+fn lyric_search_phrases(description: &str) -> Vec<String> {
+    let mut phrases = Vec::new();
+    for line in description.lines().take(100) {
+        let raw_line = line.trim();
+        let line = normalize_text(raw_line);
+        let words = line.split_whitespace().count();
+        if words < 5 || line.chars().count() < 28 || line.contains("http")
+            || line.split_whitespace().any(|word| word.starts_with('#'))
+            || phrases.contains(&line)
+        {
+            continue;
+        }
+        phrases.push(line);
+        if phrases.len() >= 3 {
+            break;
+        }
+    }
+    phrases
+}
+
+/// Дополнительные фразы из названия перезалива. Они нужны только как запросы
+/// к lyric-индексу Genius: найденная страница всё равно обязана содержать эту
+/// фразу в настоящем тексте песни.
+fn title_lyric_search_phrases(title: &str) -> Vec<String> {
+    let cleaned = clean_title(title);
+    let song_part = RE_DASH_SPLIT
+        .split(&cleaned)
+        .last()
+        .unwrap_or(&cleaned)
+        .split(" x ")
+        .next()
+        .unwrap_or(&cleaned);
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut current = Vec::new();
+
+    for word in normalize_text(song_part).split_whitespace() {
+        if matches!(word, "x" | "х" | "feat" | "ft" | "and" | "и" | "with") {
+            if current.len() >= 2 {
+                segments.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+            continue;
+        }
+        if word.chars().count() >= 3 {
+            current.push(word.to_string());
+        }
+    }
+    if current.len() >= 2 {
+        segments.push(current);
+    }
+
+    let mut result = Vec::new();
+    for segment in segments {
+        for size in (2..=segment.len().min(4)).rev() {
+            for window in segment.windows(size) {
+                let phrase = window.join(" ");
+                if phrase.chars().count() >= 10 && !result.contains(&phrase) {
+                    result.push(phrase);
+                }
+                if result.len() >= 3 {
+                    return result;
+                }
+            }
+        }
+    }
+    result
+}
+
+/// Две разные длинные строки из описания должны дословно присутствовать
+/// в тексте песни. Одного названия, общей фразы или совпадения языка мало.
+/// Нормализация убирает секции и бэк-вокал в скобках, но не заменяет слова.
+fn description_confirms_lyrics(description: &str, lyrics: &str) -> bool {
+    let lyrics = format!(" {} ", normalize_text(lyrics));
+    let mut matched: Vec<String> = Vec::new();
+    for line in lyric_search_phrases(description) {
+        if lyrics.contains(&format!(" {line} ")) {
+            matched.push(line);
+            if matched.len() >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Подтверждение кандидата, найденного именно в разделе `lyric` Genius.
+/// Поисковый фрагмент не принимаем за текст: проверяем, что запрошенная
+/// многословная фраза действительно присутствует на загруженной странице.
+fn search_lyrics_confirmed(song: &Value, lyrics: &str) -> bool {
+    let Some(query) = song
+        .get("__soundwave_lyric_query")
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    let query = normalize_text(query);
+    if query.split_whitespace().count() < 2 || query.chars().count() < 10 {
+        return false;
+    }
+    format!(" {} ", normalize_text(lyrics)).contains(&format!(" {query} "))
+}
+
+/// Обычные и подтверждаемые описанием страницы имеют отдельные бюджеты.
+fn genius_page_candidates(ranked: Vec<(i32, Value)>, titles: &[String], artists: &[String]) -> Vec<Value> {
+    let mut regular_attempts = 0;
+    let mut description_attempts = 0;
+    ranked.into_iter().filter_map(|(rank, song)| {
+        if rank < 5 { return None; }
+        let needs_description = score_genius_song(&song, titles, artists) < 5;
+        let (attempts, limit) = if needs_description {
+            (&mut description_attempts, 5)
         } else {
-            "text/html,application/xhtml+xml"
-        },
-    );
-
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("Genius недоступен: {e}"))?;
-
-    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        // Genius начинает отвечать 429 после десятка запросов подряд; без
-        // паузы остальные варианты названия жгут лимит впустую.
-        cool_down_source("genius", response.headers());
-        return Err("Genius ограничил частоту запросов".to_string());
-    }
-
-    if !response.status().is_success() {
-        return Err(format!("Genius ответил {}", response.status()));
-    }
-
-    response
-        .text()
-        .await
-        .map_err(|e| format!("не удалось прочитать ответ Genius: {e}"))
+            (&mut regular_attempts, 3)
+        };
+        if *attempts >= limit { return None; }
+        *attempts += 1;
+        Some(song)
+    }).collect()
 }
 
 /// Ищет песню на Genius и достаёт из её страницы текст.
-async fn find_genius_lyrics(
+async fn find_genius_lyrics_with_loader(
     title: &str,
     artist: &str,
     description: &str,
+    fallback: Option<&GeniusPageFallback>,
 ) -> PlainLyrics {
     // Genius на паузе после 429 — сразу отдаём ход LRCLIB.
     if source_is_cooling("genius") {
@@ -1260,7 +1901,21 @@ async fn find_genius_lyrics(
             titles.push(candidate);
         }
     }
-    let artists = artist_variants(artist);
+    let mut artists = artist_variants(artist);
+    // Исполнители из названия тоже годятся как цель сравнения: в теге
+    // перезалива стоит ник загрузчика, а настоящие имена — в названии.
+    for name in artists_from_credits(title) {
+        if !artists.iter().any(|v| v == &name) {
+            artists.push(name);
+        }
+    }
+
+    // «Superfresh Деньги падают с небес»: полного названия на Genius нет —
+    // искать по нему и по русским словам значит сжечь десяток запросов
+    // впустую. Само латинское название пробуем первым.
+    let title_prefix = titles
+        .first()
+        .and_then(|title| latin_prefix_of_title(title));
 
     let mut queries: Vec<String> = Vec::new();
     let mut add_query = |value: String| {
@@ -1269,6 +1924,13 @@ async fn find_genius_lyrics(
             queries.push(trimmed);
         }
     };
+
+    if let Some(prefix) = &title_prefix {
+        for a in &artists {
+            add_query(format!("{prefix} {a}"));
+        }
+        add_query(prefix.clone());
+    }
 
     // Чередуем запросы с исполнителем и без него. Ник на SoundCloud часто не
     // совпадает с именем артиста на Genius («nsssive» вместо «Папин
@@ -1317,7 +1979,7 @@ async fn find_genius_lyrics(
                     };
                     let url = song.get("url").and_then(|v| v.as_str());
                     let title = song.get("title").and_then(|v| v.as_str());
-                    if url.is_none() || title.is_none() {
+                    if !url.is_some_and(is_genius_url) || title.is_none() {
                         continue;
                     }
 
@@ -1343,23 +2005,69 @@ async fn find_genius_lyrics(
         if best >= 13 {
             break;
         }
+
+        // Страница названа ровно латинским названием из трека: точнее уже
+        // не будет, остальные варианты — та же песня или чужая с этим словом.
+        let prefix_found = title_prefix.as_deref().is_some_and(|prefix| {
+            songs.iter().any(|song| {
+                normalize_text(song.get("title").and_then(|v| v.as_str()).unwrap_or(""))
+                    == prefix
+            })
+        });
+        if prefix_found {
+            break;
+        }
     }
 
-    // Второй проход: ничего не нашлось — пробуем одиночные слова названия
-    // («beetles» из «ONDA ANDAR song of beetles #2016»). Основной лимит
-    // запросов уходит на полные варианты, до отдельных слов очередь не
+    // Второй проход: подходящего кандидата нет — пробуем одиночные слова
+    // названия («beetles» из «ONDA ANDAR song of beetles #2016»). Основной
+    // лимит запросов уходит на полные варианты, до отдельных слов очередь не
     // доходит. Результаты проходят тот же строгий скоринг.
-    if songs.is_empty() {
-        let word_queries: Vec<&String> = queries
-            .iter()
-            .filter(|q| !q.contains(' ') && q.chars().count() >= 4)
-            .take(8)
+    //
+    // Раньше проход включался только при полностью пустом поиске. Поиск по
+    // длинному названию («superfresh деньги падают с небес») возвращает
+    // мусорные страницы: список не пуст, но порога не достигает ни одна, —
+    // и отдельные слова не проверялись вовсе.
+    let accepted_before = songs
+        .iter()
+        .map(|song| score_genius_song(song, &titles, &artists))
+        .max()
+        .unwrap_or(-100)
+        >= 5;
+
+    if !accepted_before {
+        // Пары соседних слов. Перезаливы пишут составное название
+        // («ШИПЫ/onda andar $chool Репак»), и Genius находит страницу по паре
+        // соседних слов, а по целой строке с лишними пометками — нет. Раньше
+        // пары строились только от первого слова («шипы …»), и, например,
+        // «onda andar» из середины названия в них не попадало вовсе.
+        let cleaned = clean_title(title);
+        let tokens: Vec<&str> = cleaned
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '$'))
+            .filter(|word| !word.is_empty())
             .collect();
 
-        for query in word_queries {
+        let mut extra: Vec<String> = Vec::new();
+        for window in tokens.windows(2) {
+            let (head, tail) = (window[0], window[1]);
+            if head.chars().count() >= 2 && tail.chars().count() >= 3 {
+                extra.push(format!("{head} {tail}"));
+            }
+        }
+
+        extra.extend(
+            queries
+                .iter()
+                .filter(|q| !q.contains(' ') && q.chars().count() >= 4)
+                .take(8)
+                .cloned(),
+        );
+
+        for query in extra.into_iter().take(10) {
             let url = format!(
                 "{GENIUS_ORIGIN}/api/search/multi?per_page=5&q={}",
-                encode_uri_component(query)
+                encode_uri_component(&query)
             );
 
             let text = match fetch_genius(&url, true).await {
@@ -1383,7 +2091,7 @@ async fn find_genius_lyrics(
                         };
                         let url = song.get("url").and_then(|v| v.as_str());
                         let song_title = song.get("title").and_then(|v| v.as_str());
-                        if url.is_none() || song_title.is_none() {
+                        if !url.is_some_and(is_genius_url) || song_title.is_none() {
                             continue;
                         }
 
@@ -1411,49 +2119,304 @@ async fn find_genius_lyrics(
         }
     }
 
+    let description_has_lines = lyric_search_phrases(description).len() >= 2;
+    // Дополнительный поиск по строкам из описания помогает перезаливам,
+    // где название и ник не имеют отношения к оригиналу. Это только поиск
+    // кандидатов: страницу пропустим лишь после совпадения двух строк текста.
+    let mut lyric_queries = lyric_search_phrases(description);
+    lyric_queries.extend(title_lyric_search_phrases(title));
+    lyric_queries.dedup();
+    if !lyric_queries.is_empty() {
+        let mut extra_pages = Vec::new();
+        for query in lyric_queries.iter().take(3) {
+            let url = format!(
+                "{GENIUS_ORIGIN}/api/search/multi?per_page=5&q={}",
+                encode_uri_component(query)
+            );
+            let Ok(text) = fetch_genius(&url, true).await else { continue };
+            let Ok(search) = serde_json::from_str::<Value>(&text) else { continue };
+            let Some(sections) = search.get("response").and_then(|r| r.get("sections")).and_then(Value::as_array) else { continue };
+            for section in sections {
+                // Только результаты, найденные именно по тексту песни.
+                if section.get("type").and_then(Value::as_str) != Some("lyric") {
+                    continue;
+                }
+                let Some(hits) = section.get("hits").and_then(Value::as_array) else { continue };
+                for hit in hits {
+                    let Some(song) = hit.get("result") else { continue };
+                    let Some(url) = song.get("url").and_then(Value::as_str) else { continue };
+                    if !is_genius_url(url)
+                        || song.get("primary_artist").and_then(|a| a.get("name")).and_then(Value::as_str).is_none()
+                    {
+                        continue;
+                    }
+                    // Переводы и явные версии (Remix/Cover/slowed) не
+                    // принимаем за оригинал даже по совпадению строки.
+                    if genius_translation_page(song) {
+                        continue;
+                    }
+                    let cand_title = song.get("title").and_then(Value::as_str).unwrap_or("");
+                    if RE_PAREN.find_iter(cand_title).any(|part| {
+                        RE_GENIUS_VERSION_HINT.is_match(part.as_str())
+                            || is_tempo_modified(part.as_str())
+                    }) {
+                        continue;
+                    }
+                    let key = song.get("id").map(Value::to_string).unwrap_or_default();
+                    if key.is_empty() { continue; }
+                    if seen.contains(&key) {
+                        // Кандидат уже приходил из обычного поиска — не
+                        // теряем доказательство: помечаем его lyric-запросом.
+                        if let Some(existing) = songs.iter_mut().find(|s| {
+                            s.get("id").map(Value::to_string).as_deref() == Some(key.as_str())
+                        }) {
+                            if existing.get("__soundwave_lyric_query").is_none() {
+                                existing["__soundwave_lyric_query"] =
+                                    Value::String(query.clone());
+                            }
+                        }
+                        continue;
+                    }
+                    seen.push(key);
+                    let mut candidate = song.clone();
+                    candidate["__soundwave_lyric_query"] = Value::String(query.clone());
+                    extra_pages.push(candidate);
+                    if extra_pages.len() >= 5 { break; }
+                }
+                if extra_pages.len() >= 5 { break; }
+            }
+            if extra_pages.len() >= 5 { break; }
+        }
+        songs.extend(extra_pages);
+    }
+
     let mut ranked: Vec<(i32, Value)> = songs
         .iter()
-        .map(|song| (score_genius_song(song, &titles, &artists), song.clone()))
+        .map(|song| {
+            let score = score_genius_song(song, &titles, &artists);
+            // Пять здесь — только место в очереди проверки HTML, не принятие
+            // текста. Слабый кандидат обязан подтвердиться совпадением строк.
+            let lyric_search_candidate = song.get("__soundwave_lyric_query").is_some();
+            let rank = if lyric_search_candidate {
+                5
+            } else if score >= 0 && description_has_lines
+                && genius_description_candidate(song, title)
+            { score.max(5) } else { score };
+            (rank, song.clone())
+        })
         .collect();
     ranked.sort_by(|a, b| b.0.cmp(&a.0));
 
     // Слишком слабые совпадения пропускаем: лучше честное «не найдено»,
     // чем текст совсем другой песни.
-    for (score, song) in ranked.into_iter().take(3) {
-        if score < 5 {
+    for song in genius_page_candidates(ranked, &titles, &artists) {
+        let Some(url) = song.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        if !is_genius_url(url) {
             continue;
         }
+        let score = score_genius_song(&song, &titles, &artists);
+        let candidate_title = song.get("title").and_then(Value::as_str).unwrap_or(title);
 
-        let Some(url) = song.get("url").and_then(|v| v.as_str()) else {
+        let mut page = match fetch_genius(url, false).await {
+            Ok(html) => {
+                let lyrics = extract_genius_lyrics(&html);
+                if lyrics.chars().count() >= 80 {
+                    Some(PlainLyrics {
+                        found: true,
+                        title: Some(candidate_title.to_string()),
+                        artist: song.get("primary_artist").and_then(|a| a.get("name"))
+                            .and_then(Value::as_str).map(String::from).or_else(|| Some(artist.to_string())),
+                        url: Some(url.to_string()),
+                        lyrics: Some(lyrics),
+                        error: None,
+                        source: Some("genius".to_string()),
+                        tempo_modified: None,
+                    })
+                } else { None }
+            }
+            Err(_) => None,
+        };
+
+        // WebView2 обходит Cloudflare, если основной HTTP-запрос не принёс
+        // страницу с текстом. Адрес всё ещё берётся только из выдачи Genius.
+        if page.is_none() {
+            if let Some(loader) = fallback {
+                page = loader(url.to_string(), candidate_title.to_string()).await;
+            }
+        }
+        let Some(mut page) = page else { continue };
+        // Резервный загрузчик мог вернуть found:false — это не кандидат,
+        // иначе при score >= 5 поиск остановился бы на пустом результате.
+        if !page.found {
             continue;
-        };
-
-        let html = match fetch_genius(url, false).await {
-            Ok(html) => html,
-            Err(_) => continue,
-        };
-
-        let lyrics = extract_genius_lyrics(&html);
-        if lyrics.chars().count() >= 80 {
-            return PlainLyrics {
-                found: true,
-                title: song.get("title").and_then(|v| v.as_str()).map(String::from),
-                artist: song
-                    .get("primary_artist")
-                    .and_then(|a| a.get("name"))
-                    .and_then(|n| n.as_str())
-                    .map(String::from)
-                    .or_else(|| Some(artist.to_string())),
-                url: Some(url.to_string()),
-                lyrics: Some(lyrics),
-                error: None,
-                source: Some("genius".to_string()),
-                tempo_modified: None,
-            };
+        }
+        // WebView2 отдаёт только контейнеры текста без og:title — берём
+        // название и исполнителя из выдачи Genius.
+        if page.title.is_none() {
+            page.title = Some(candidate_title.to_string());
+        }
+        if page.artist.is_none() {
+            page.artist = song
+                .get("primary_artist")
+                .and_then(|a| a.get("name"))
+                .and_then(Value::as_str)
+                .map(String::from);
+        }
+        let lyrics = page.lyrics.as_deref().unwrap_or("");
+        if score < 5
+            && !description_confirms_lyrics(description, lyrics)
+            && !search_lyrics_confirmed(&song, lyrics)
+        {
+            continue;
+        }
+        if score >= 5 || lyrics.chars().count() >= 80 {
+            page.tempo_modified = if is_tempo_modified(title) { Some(true) } else { None };
+            return page;
         }
     }
 
     PlainLyrics::default()
+}
+
+/// Текст песни по прямой ссылке на страницу Genius.
+///
+/// Нужен трекам-перезаливам, у которых в метаданных SoundCloud нет ни
+/// исполнителя оригинала, ни описания: поиск Genius по названию такие
+/// страницы не находит, связать их можно только вручную. Ссылку хранит
+/// интерфейс (`lyricsLinks.ts`), Rust лишь скачивает и разбирает страницу.
+/// Проверяет, что ссылка ведёт на страницу Genius по HTTPS.
+///
+/// Используется и для ручных ссылок, и для URL из выдачи поиска, и для
+/// резервного WebView2: чужой адрес не должен открываться в скрытом окне.
+pub fn is_genius_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    matches!(parsed.host_str(), Some("genius.com") | Some("www.genius.com"))
+        && parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
+}
+
+pub async fn get_lyrics_from_url(url: &str, title: &str) -> PlainLyrics {
+    let url = url.trim();
+    if !is_genius_url(url) {
+        return PlainLyrics {
+            found: false,
+            error: Some("поддерживаются только ссылки genius.com".to_string()),
+            ..Default::default()
+        };
+    }
+
+    // Текст со страницы не меняется, а Genius за частые запросы отвечает 403.
+    // Кэш по адресу страницы экономит лимит: повторное открытие трека и
+    // «Попробовать снова» не дёргают Genius заново.
+    let key = format!("url|{url}");
+    if let Some(cached) = cache_get(&PLAIN_CACHE, &key, GENIUS_CACHE_TTL) {
+        let mut result: PlainLyrics = serde_json::from_value(cached).unwrap_or_default();
+        if result.found && is_tempo_modified(title) {
+            result.tempo_modified = Some(true);
+        }
+        if result.found {
+            return result;
+        }
+    }
+
+    let html = match fetch_genius(url, false).await {
+        Ok(html) => html,
+        Err(error) => {
+            return PlainLyrics {
+                found: false,
+                error: Some(error),
+                ..Default::default()
+            }
+        }
+    };
+
+    parse_genius_page(&html, url, title)
+}
+
+/// Разбирает уже загруженную страницу Genius.
+///
+/// Отдельно от загрузки: HTML приносит либо curl, либо встроенный браузер,
+/// когда Cloudflare не пускает обычный HTTP-клиент.
+pub fn parse_genius_page(html: &str, url: &str, title: &str) -> PlainLyrics {
+    let key = format!("url|{url}");
+    let lyrics = extract_genius_lyrics(html);
+    if lyrics.chars().count() < 40 {
+        return PlainLyrics {
+            found: false,
+            error: Some("на странице нет текста песни".to_string()),
+            url: Some(url.to_string()),
+            ..Default::default()
+        };
+    }
+
+    let (page_title, page_artist) = genius_page_meta(&html);
+    let result = PlainLyrics {
+        found: true,
+        title: page_title,
+        artist: page_artist,
+        url: Some(url.to_string()),
+        lyrics: Some(lyrics),
+        error: None,
+        source: Some("genius".to_string()),
+        // Привязка к странице не отменяет пометку о смене темпа: на slowed-
+        // версии караоке по таймингам оригинала всё равно разъедется.
+        tempo_modified: if is_tempo_modified(title) {
+            Some(true)
+        } else {
+            None
+        },
+    };
+
+    if let Ok(value) = serde_json::to_value(&result) {
+        cache_set(&PLAIN_CACHE, key, value, GENIUS_CACHE_LIMIT);
+    }
+
+    result
+}
+
+/// Название и исполнитель со страницы Genius (`<meta property="og:title">`).
+///
+/// Значения нужны только для показа и поиска таймингов в LRCLIB, поэтому
+/// разбор простой: Genius пишет `Исполнитель – Название Lyrics`.
+fn genius_page_meta(html: &str) -> (Option<String>, Option<String>) {
+    let marker = "property=\"og:title\"";
+    let Some(at) = html.find(marker) else {
+        return (None, None);
+    };
+    let tail = &html[at..];
+    let Some(content_at) = tail.find("content=\"") else {
+        return (None, None);
+    };
+    let rest = &tail[content_at + "content=\"".len()..];
+    let Some(end) = rest.find('"') else {
+        return (None, None);
+    };
+    let raw = decode_html_entities(rest[..end].trim());
+
+    let cleaned = raw
+        .strip_suffix(" Lyrics")
+        .or_else(|| raw.strip_suffix(" lyrics"))
+        .unwrap_or(&raw)
+        .trim()
+        .to_string();
+
+    let split = cleaned
+        .split_once(" – ")
+        .or_else(|| cleaned.split_once(" — "))
+        .or_else(|| cleaned.split_once(" - "));
+    match split {
+        Some((artist, title)) if !artist.trim().is_empty() && !title.trim().is_empty() => (
+            Some(title.trim().to_string()),
+            Some(artist.trim().to_string()),
+        ),
+        _ => (Some(cleaned), None),
+    }
 }
 
 /// Кэш: тексты не меняются, а Genius не любит частые запросы.
@@ -1488,6 +2451,17 @@ fn cache_set(cache: &Cache, key: String, value: Value, limit: usize) {
 
 /// Текст песни: сначала Genius, при неудаче — LRCLIB.
 pub async fn get_lyrics(title: &str, artist: &str, description: &str, duration_ms: f64) -> PlainLyrics {
+    get_lyrics_with_fallback(title, artist, description, duration_ms, None).await
+}
+
+/// Версия поиска, допускающая скрытое окно WebView2 для обхода Cloudflare.
+pub async fn get_lyrics_with_fallback(
+    title: &str,
+    artist: &str,
+    description: &str,
+    duration_ms: f64,
+    fallback: Option<GeniusPageFallback>,
+) -> PlainLyrics {
     let key = format!(
         "{}|{}|{}",
         title.to_lowercase(),
@@ -1496,10 +2470,21 @@ pub async fn get_lyrics(title: &str, artist: &str, description: &str, duration_m
     );
 
     if let Some(cached) = cache_get(&PLAIN_CACHE, &key, GENIUS_CACHE_TTL) {
-        return serde_json::from_value(cached).unwrap_or_default();
+        let cached: PlainLyrics = serde_json::from_value(cached).unwrap_or_default();
+        // Промах помним меньше: правила поиска улучшаются, и «текст не
+        // найден», застрявший на весь срок жизни кэша, после обновления —
+        // заведомо неверный ответ. Найденный текст не устаревает.
+        if cached.found || cache_get(&PLAIN_CACHE, &key, MISS_CACHE_TTL).is_some() {
+            return cached;
+        }
     }
 
-    let mut result = match find_genius_lyrics(title, artist, description).await {
+    let mut result = match find_genius_lyrics_with_loader(
+        title,
+        artist,
+        description,
+        fallback.as_ref(),
+    ).await {
         result if result.found => result,
         _ => get_lrclib_plain_lyrics(title, artist, duration_ms).await,
     };
@@ -1508,6 +2493,13 @@ pub async fn get_lyrics(title: &str, artist: &str, description: &str, duration_m
     // разъедутся со звуком. Говорим интерфейсу, но текст всё равно отдаём.
     if is_tempo_modified(title) {
         result.tempo_modified = Some(true);
+    }
+
+    // Пустой ответ из-за недоступного Genius не запоминаем: через минуту
+    // Cloudflare пропустит, и тот же трек найдётся без кнопки «Попробовать
+    // снова». Иначе отказ источника висел бы в кэше десять минут.
+    if !result.found && source_is_cooling("genius") {
+        return result;
     }
 
     if let Ok(value) = serde_json::to_value(&result) {
@@ -2026,14 +3018,54 @@ fn spelling_variants(title: &str) -> Vec<String> {
     out
 }
 
+/// Вариант названия в украинской орфографии.
+///
+/// LRCLIB хранит русские песни и в украинском написании («Гімн України»),
+/// а поиск там буквальный: по русской орфографии такие записи не находятся
+/// вовсе. Правила соответствия дают один вариант: «ы» → «и», «и» после
+/// гласной → «ї» («Украины» → «України»), иначе «и» → «і»
+/// («гимн» → «Гімн»). Неточный вариант просто не найдёт записей.
+fn ukrainian_variant(title: &str) -> Option<String> {
+    const VOWELS: [char; 10] = ['а', 'е', 'ё', 'и', 'о', 'у', 'ы', 'э', 'ю', 'я'];
+
+    let mut changed = false;
+    let mut out = String::with_capacity(title.len());
+    let mut prev_was_vowel = false;
+
+    for ch in title.chars() {
+        let lower = ch.to_lowercase().next().unwrap_or(ch);
+        let mapped = match lower {
+            'ы' => Some('и'),
+            'и' if prev_was_vowel => Some('ї'),
+            'и' => Some('і'),
+            _ => None,
+        };
+        prev_was_vowel = VOWELS.contains(&lower);
+        match mapped {
+            Some(replacement) => {
+                changed = true;
+                // Сохраняем регистр: «Гимн УКРАИНЫ» → «Гімн УКРАЇНИ».
+                if ch.is_uppercase() {
+                    out.extend(replacement.to_uppercase());
+                } else {
+                    out.push(replacement);
+                }
+            }
+            None => out.push(ch),
+        }
+    }
+
+    if changed { Some(out) } else { None }
+}
+
 /// Совпадает ли название записи LRCLIB с искомым.
 ///
 /// Отдельно от оценки: одной только близкой длительности и знакомого
 /// исполнителя мало — иначе для «Официантка - Папин Олимпос» побеждала бы
 /// любая другая песня того же артиста, лишь бы совпала по времени.
 fn lrc_title_matches(entry: &Value, title: &str) -> bool {
-    let want = normalize_text(title);
-    let track = normalize_text(entry.get("trackName").and_then(|v| v.as_str()).unwrap_or(""));
+    let want = normalize_for_match(title);
+    let track = normalize_for_match(entry.get("trackName").and_then(|v| v.as_str()).unwrap_or(""));
 
     if want.is_empty() || track.is_empty() {
         return false;
@@ -2062,13 +3094,13 @@ fn lrc_title_matches(entry: &Value, title: &str) -> bool {
 /// Пустой артист трека ничего не говорит — тогда не мешаем выбирать по
 /// названию и длительности.
 fn lrc_artist_matches(entry: &Value, title: &str, artist: &str) -> bool {
-    let want_title = normalize_text(title);
-    let want_artist = normalize_text(artist);
+    let want_title = normalize_for_match(title);
+    let want_artist = normalize_for_match(artist);
     let raw_track_artist = entry
         .get("artistName")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let track_artist = normalize_text(raw_track_artist);
+    let track_artist = normalize_for_match(raw_track_artist);
 
     if want_artist.is_empty() {
         return true;
@@ -2101,8 +3133,8 @@ fn lrc_artist_matches(entry: &Value, title: &str, artist: &str) -> bool {
 /// «Truth» от Jaxomy покрывает лишь одно слово из «truth yandere^^ (ultra
 /// slowed)» — это другая песня, даже если длительности случайно совпали.
 fn lrc_title_coverage(entry: &Value, title: &str) -> f32 {
-    let want = normalize_text(title);
-    let track = normalize_text(
+    let want = normalize_for_match(title);
+    let track = normalize_for_match(
         entry
             .get("trackName")
             .and_then(|v| v.as_str())
@@ -2154,11 +3186,11 @@ fn lrc_duration_diff(entry: &Value, duration_ms: f64) -> f64 {
 
 /// Насколько запись LRCLIB похожа на нужный трек.
 fn score_lrc_track(entry: &Value, title: &str, artist: &str, duration_ms: f64) -> f32 {
-    let want_title = normalize_text(title);
-    let want_artist = normalize_text(artist);
-    let track_title = normalize_text(entry.get("trackName").and_then(|v| v.as_str()).unwrap_or(""));
+    let want_title = normalize_for_match(title);
+    let want_artist = normalize_for_match(artist);
+    let track_title = normalize_for_match(entry.get("trackName").and_then(|v| v.as_str()).unwrap_or(""));
     let raw_track_artist = entry.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
-    let track_artist = normalize_text(raw_track_artist);
+    let track_artist = normalize_for_match(raw_track_artist);
 
     if track_title.is_empty() {
         return -100.0;
@@ -2241,12 +3273,31 @@ fn score_lrc_track(entry: &Value, title: &str, artist: &str, duration_ms: f64) -
     let single_word_title = want_title.split(' ').filter(|w| !w.is_empty()).count() < 2;
     // Число словами — это то же название, чужой артист записи его не
     // перекрывает: ремикс перезаливает другой ник, а исполнитель настоящий.
+    let coverage = lrc_title_coverage(entry, title);
+
     if !numeral_eq && !lrc_artist_matches(entry, title, artist) {
-        let weak_title = lrc_title_coverage(entry, title) <= 0.5;
+        let weak_title = coverage <= 0.5;
 
         if weak_title || single_word_title {
             score = score.min(3.0);
         }
+    }
+
+    // Совпадение артиста само по себе не спасает от чужой песни, когда
+    // название записи покрывает лишь малую часть названия трека. Перезаливы
+    // живут под ником загрузившего, и на LRCLIB тот же ник ведёт другие
+    // записи: «ШИПЫ Vandal+» от «essencé» (77 с) — другая песня, хотя ник
+    // совпал и длительность близка; в нашем названии «шипы» — исполнитель
+    // («ШИПЫ/onda andar $chool»), а не песня. Совпадение ника давало 8 очков
+    // и пропускало такую запись через порог 6.0.
+    //
+    // Не трогаем случаи, где запись — часть нашего названия (её слова целиком
+    // входят в трек: «Song» для «Song (prod. X)») и где артист записи назван
+    // в самом названии трека («RANE/ШИПЫ ONDA ANDAR»): там короткое название
+    // записи как раз и есть название песни.
+    let title_inside = track_title.contains(&want_title) || want_title.contains(&track_title);
+    if !numeral_eq && !artist_in_title && !title_inside && coverage < 0.34 {
+        score = score.min(3.0);
     }
 
     score
@@ -2318,6 +3369,16 @@ pub async fn get_synced_lyrics(title: &str, artist: &str, duration_ms: f64) -> S
     titles.truncate(6);
 
     let mut artists = vec![artist.to_string()];
+    // Перезаливы подписывают трек своим ником («svetilnick»), а настоящий
+    // исполнитель стоит в названии: «sometimes-mattyeux, princess chelsea».
+    // Без этого LRCLIB ищется только по нику загрузчика, совпадений нет и
+    // тайминги не находятся вовсе.
+    for part in artists_from_title(title) {
+        let part_lower = part.to_lowercase();
+        if !artists.iter().any(|a| a.to_lowercase() == part_lower) {
+            artists.push(part);
+        }
+    }
     for variant in artist_variants(artist).into_iter().take(1) {
         if !artists.contains(&variant) {
             artists.push(variant);
@@ -2325,7 +3386,7 @@ pub async fn get_synced_lyrics(title: &str, artist: &str, duration_ms: f64) -> S
     }
     // Пустой артист — это поиск только по названию; так тоже ищем.
     artists.push(String::new());
-    artists.truncate(3);
+    artists.truncate(4);
 
     // --- Каскад LRCLIB с контролем дедлайна и счётчиком запросов ---
     'outer: for t in &titles {
@@ -2782,12 +3843,12 @@ async fn unison_lookup(
         return None;
     }
 
-    let parsed = match format.as_str() {
-        "ttml" => crate::lyrics_formats::parse_ttml(text),
-        "lrc" => crate::lyrics_formats::parse_lrc(text, duration_ms),
-        _ => return None,
-    };
-    let model = parsed.ok()?;
+    if !matches!(format.as_str(), "ttml" | "lrc") {
+        return None;
+    }
+    // Общий разбор с проверкой размера, монотонности и границ таймингов:
+    // сырой TTML/LRC от стороннего сервиса не должен ронять приложение.
+    let model = crate::lyrics_formats::parse(text, duration_ms).ok()?;
     if model.sync_type == "line" {
         // Обычный LRC и так умеем — смысла в Unison нет.
         return None;
@@ -2860,6 +3921,61 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_ukrainian_spelling() {
+        // «Гимн УКРАИНЫ» и «Гімн України» — одна песня в разных орфографиях:
+        // сравнение должно видеть совпадение, а не разные слова.
+        assert_eq!(normalize_text("Гімн України"), "гимн украини");
+        assert_eq!(
+            normalize_for_match("Гімн України"),
+            normalize_for_match("Гимн УКРАИНЫ")
+        );
+        // В запросы «ы» уходит как есть: «ШИПЫ» не превращается в «шипи».
+        assert_eq!(normalize_text("Гимн УКРАИНЫ"), "гимн украины");
+    }
+
+    #[test]
+    fn builds_ukrainian_variant() {
+        // «ы» → «и», «и» после гласной → «ї», «и» после согласной → «і»:
+        // ровно те замены, которые превращают «Гимн УКРАИНЫ» в «Гімн УКРАЇНИ».
+        assert_eq!(
+            ukrainian_variant("Гимн УКРАИНЫ").as_deref(),
+            Some("Гімн УКРАЇНИ")
+        );
+        // Названия без «и/ы» украинский вариант не получают вовсе.
+        assert_eq!(ukrainian_variant("kashalot"), None);
+    }
+
+    #[test]
+    fn variants_include_ukrainian_spelling() {
+        let variants = title_variants("Гимн УКРАИНЫ");
+        assert!(
+            variants.iter().any(|v| v == "Гімн УКРАЇНИ"),
+            "нет украинского варианта: {variants:?}"
+        );
+    }
+
+    #[test]
+    fn accepts_ukrainian_spelled_entry() {
+        // Реальный случай: трек «Гимн УКРАИНЫ» от загрузчика
+        // Nodari Tsirikashvili, на LRCLIB запись лежит как
+        // «Гімн України» у Златы Огневич. Артист другой, но название
+        // многословное и совпадает целиком (с учётом орфографии) —
+        // запись должна проходить порог караоке.
+        let entry = serde_json::json!({
+            "trackName": "Гімн України",
+            "artistName": "Злата Огневич",
+            "duration": 100.0
+        });
+        let score = score_lrc_track(
+            &entry,
+            "Гимн УКРАИНЫ",
+            "Nodari Tsirikashvili",
+            99_800.0,
+        );
+        assert!(score >= 6.0, "запись должна проходить порог 6, получили {score}");
+    }
+
+    #[test]
     fn decodes_entities() {
         assert_eq!(decode_html_entities("a &amp; b"), "a & b");
         assert_eq!(decode_html_entities("&#39;quoted&#39;"), "'quoted'");
@@ -2882,12 +3998,19 @@ mod tests {
         assert!(is_tempo_modified("Track (slowed n reverb)"));
         assert!(is_tempo_modified("Track (ultra slowed)"));
         assert!(is_tempo_modified("Track [nightcore]"));
-        assert!(is_tempo_modified("Track (bass boosted)"));
-        assert!(is_tempo_modified("Track (8D)"));
-        assert!(is_tempo_modified("Track (1.25x)"));
+        assert!(is_tempo_modified("Track (sped up + reverb)"));
+        assert!(is_tempo_modified("Track (daycore)"));
+        assert!(is_tempo_modified("Track (hyperpop edit)"));
+        assert!(is_tempo_modified("Track (glitchcore)"));
+        assert!(is_tempo_modified("Track (chopped & screwed)"));
+        assert!(is_tempo_modified("Track (chopped and screwed)"));
         assert!(is_tempo_modified("Track speed up"));
 
-        // Обычные приписки темп не меняют — караоке остаётся.
+        // Обработка звука и громкость темп не меняют — караоке остаётся.
+        assert!(!is_tempo_modified("Track (bass boosted)"));
+        assert!(!is_tempo_modified("Track (8D)"));
+        assert!(!is_tempo_modified("Track (1.25x)"));
+        assert!(!is_tempo_modified("Track (reverb)"));
         assert!(!is_tempo_modified("Track (prod. by Someone)"));
         assert!(!is_tempo_modified("Track (Remix)"));
         assert!(!is_tempo_modified("Track (Live)"));
@@ -2914,6 +4037,101 @@ mod tests {
         let variants = title_variants("Офицантка - Папин Олимпос (speed up)");
         assert!(variants.iter().any(|v| v == "Папин Олимпос"));
         assert!(variants.iter().any(|v| v == "Офицантка - Папин Олимпос"));
+    }
+
+    #[test]
+    fn byebye_reupload_matches_stylized_artist_and_joined_title() {
+        let titles = title_variants("emoslut666 bye bye HARDTEKK");
+        let artists = artist_variants("zxvabeat");
+        let song = serde_json::json!({
+            "title": "byebye", "primary_artist": { "name": "emosl4t696" },
+            "url": "https://genius.com/Emosl4t696-byebye-lyrics"
+        });
+        assert!(titles.contains(&"emoslut666 bye bye".to_string()), "{titles:?}");
+        assert!(score_genius_song(&song, &titles, &artists) >= 13);
+
+        for name in ["Another Artist", "emosl4t123", "emosl4t6969", "gorgon city",
+            "Lil emosl4t696", "Lil emoslut666", "emoslut6669"] {
+            let wrong = serde_json::json!({ "title": "byebye", "primary_artist": { "name": name } });
+            assert!(score_genius_song(&wrong, &titles, &artists) < 5, "чужой артист {name}");
+        }
+        let unrelated = serde_json::json!({
+            "title": "seat belt", "primary_artist": { "name": "emosl4t696" }
+        });
+        assert!(score_genius_song(&unrelated, &titles, &artists) < 5);
+    }
+
+    #[test]
+    fn byebye_translation_is_not_original_even_with_same_artist() {
+        let titles = title_variants("emoslut666 bye bye HARDTEKK");
+        let artists = artist_variants("zxvabeat");
+        for (title, url) in [
+            ("byebye (Russian Translation)", "https://genius.com/Emosl4t696-byebye-russian-translation-lyrics"),
+            ("byebye", "https://genius.com/Emosl4t696-byebye-russian-translation-lyrics"),
+        ] {
+            let translated = serde_json::json!({
+                "title": title, "url": url, "primary_artist": { "name": "emosl4t696" }
+            });
+            assert!(score_genius_song(&translated, &titles, &artists) < 5);
+        }
+    }
+
+    #[test]
+    fn compact_titles_and_stylized_names_stay_narrow() {
+        assert!(compact_title_matches("artist666 bye bye HARDTEKK", "byebye"));
+        assert!(compact_title_matches("artist666 la la la", "lalala"));
+        assert!(!compact_title_matches("bye artist666 bye", "byebye"));
+        assert!(!compact_title_matches("emoslut666 bye (different song) bye HARDTEKK", "byebye"));
+        assert!(!compact_title_matches("emoslut666 bye / bye HARDTEKK", "byebye"));
+        assert!(!compact_title_matches("emoslut666 seatbelt (sample: bye bye) HARDTEKK", "byebye"));
+        assert!(!compact_title_matches("emoslut666 seatbelt (sample [tag] bye bye) HARDTEKK", "byebye"));
+        assert!(compact_title_matches("emoslut666 bye bye (remix)", "byebye"));
+        assert!(!compact_title_matches("artist666 be on", "beon"));
+        assert!(!compact_title_matches("artist666 seat belt", "seatbelt"));
+        assert!(!compact_title_matches("artist666 bye bye", "bye bye"));
+        assert!(stylized_artist_word_matches("emoslut666", "emosl4t696"));
+        assert!(!stylized_artist_word_matches("emoslut666", "emosl4t123"));
+        assert!(!stylized_artist_word_matches("emoslut666", "emosl4t6969"));
+        assert!(!stylized_artist_word_matches("emoslut666", "emosl4t69"));
+        assert!(!stylized_artist_word_matches("emoslut666", "unrelated696"));
+        assert!(!artist_names_match("emoslut666", "emosl4t696"));
+
+        let titles = title_variants("emoslut666 seatbelt HARDTEKK");
+        let wrong = serde_json::json!({
+            "title": "seatbelt", "primary_artist": { "name": "emosl4t696" }
+        });
+        assert!(score_genius_song(&wrong, &titles, &artist_variants("zxvabeat")) < 5);
+        assert_eq!(title_variants("Hardtekk")[0], "Hardtekk");
+    }
+
+    #[test]
+    fn translation_marker_does_not_hide_song_called_translation() {
+        let song = serde_json::json!({
+            "title": "Translation", "primary_artist": { "name": "Artist" },
+            "url": "https://genius.com/Artist-translation-lyrics"
+        });
+        // Песня с названием «Translation» сама по себе не является переводом.
+        assert!(!genius_translation_page(&song));
+        assert!(score_genius_song(&song, &title_variants("Translation"),
+            &artist_variants("Artist")) >= 13);
+        let original = serde_json::json!({
+            "title": "Lost in Translation", "primary_artist": { "name": "Artist" },
+            "url": "https://genius.com/Artist-lost-in-translation-lyrics"
+        });
+        assert!(!genius_translation_page(&original));
+        assert!(score_genius_song(&original, &title_variants("Lost in Translation"),
+            &artist_variants("Artist")) >= 13);
+        let translation_song_translated = serde_json::json!({
+            "title": "Translation", "primary_artist": { "name": "Artist" },
+            "url": "https://genius.com/Artist-translation-russian-translation-lyrics"
+        });
+        assert!(genius_translation_page(&translation_song_translated));
+        let translated = serde_json::json!({
+            "title": "byebye (Russian Translation)",
+            "primary_artist": { "name": "emosl4t696" }
+        });
+        assert!(score_genius_song(&translated, &title_variants("byebye"),
+            &artist_variants("emosl4t696")) < 5);
     }
 
     #[test]
@@ -3239,6 +4457,156 @@ mod tests {
     }
 
     #[test]
+    fn accepts_latin_title_with_russian_subtitle() {
+        // «Superfresh Деньги падают с небес (larp vers)» от derea283eg:
+        // на Genius песня называется только «SUPERFRESH» (ELLA), русского
+        // пояснения там нет. Первое слово названия — латиницей, остальное
+        // по-русски, поэтому страница считается точной.
+        let titles = title_variants("Superfresh Деньги падают с небес (larp vers)");
+        let artists = artist_variants("derea283eg");
+
+        let ella = serde_json::json!({
+            "title": "SUPERFRESH",
+            "primary_artist": { "name": "ELLA" }
+        });
+        let score = score_genius_song(&ella, &titles, &artists);
+        assert!(
+            score >= 5,
+            "верная страница не должна отсеиваться, получили {score}"
+        );
+
+        // Чужая песня с тем же общим словом по-прежнему мимо.
+        let other = serde_json::json!({
+            "title": "Superfresh Forever",
+            "primary_artist": { "name": "Jamiroquai" }
+        });
+        let other_score = score_genius_song(&other, &titles, &artists);
+        assert!(
+            other_score < 5,
+            "чужая «Superfresh Forever» не должна проходить, получили {other_score}"
+        );
+    }
+
+    #[test]
+    fn rejects_latin_prefix_without_russian_subtitle() {
+        // Латинский хвост — не пояснение: «truth yandere^^ (ultra slowed)»
+        // нельзя принимать по первому слову «truth».
+        assert!(latin_prefix_of_title("truth yandere^^ (ultra slowed)").is_none());
+        assert!(latin_prefix_of_title("GLUTTONY").is_none());
+        assert_eq!(
+            latin_prefix_of_title("Superfresh Деньги падают с небес").as_deref(),
+            Some("superfresh")
+        );
+    }
+
+    #[test]
+    fn bassboost_variants_preserve_title_and_tempo() {
+        for mark in ["бассбуст", "басбуст", "басс буст", "bassboost", "bass boosted", "bassbust"] {
+            let raw = format!("август {mark}");
+            let titles = title_variants(&raw);
+            assert_eq!(titles[0], raw);
+            assert!(titles.iter().any(|title| title == "август"), "{titles:?}");
+            assert!(!is_tempo_modified(&raw));
+        }
+        assert_eq!(title_variants("Bassboost")[0], "Bassboost");
+        assert!(!genius_description_candidate(&serde_json::json!({"title": "anthem"}), "Bassboost anthem"));
+    }
+
+    #[test]
+    fn description_candidates_have_separate_bounded_budget() {
+        let titles = title_variants("август бассбуст");
+        let artists = artist_variants("uploader");
+        let ranked: Vec<_> = (0..9).map(|id| (5, serde_json::json!({
+            "id": id, "title": "Август", "primary_artist": {"name": format!("Artist {id}")}
+        }))).collect();
+        let candidates = genius_page_candidates(ranked, &titles, &artists);
+        assert_eq!(candidates.len(), 5);
+        assert_eq!(candidates[3]["id"], 3); // Четвёртый оригинал не вытеснен.
+        assert_eq!(candidates[4]["id"], 4);
+        let regular: Vec<_> = (0..9).map(|id| (18, serde_json::json!({
+            "id": id, "title": "Август", "primary_artist": {"name": "uploader"}
+        }))).collect();
+        assert_eq!(genius_page_candidates(regular, &titles, &artists).len(), 3);
+    }
+
+    #[test]
+    fn lyric_search_phrases_skip_links_and_short_lines() {
+        let phrases = lyric_search_phrases(
+            "https://example.com/a-long-url-path\n#track promo\nКороткая фраза тут\nКто-то утром нарисует хуй на щеке неудачника\nЭто типичная вечеринка с бассейном и прыгаю в одежде",
+        );
+        assert_eq!(phrases.len(), 2);
+        assert_eq!(phrases[0], "кто то утром нарисует хуй на щеке неудачника");
+        assert_eq!(phrases[1], "это типичная вечеринка с бассейном и прыгаю в одежде");
+    }
+
+    #[test]
+    fn title_lyric_phrases_focus_on_song_part_not_uploader() {
+        let phrases = title_lyric_search_phrases("fortexe - школьная вечеринка x mylancore");
+        assert!(phrases.iter().any(|phrase| phrase == "школьная вечеринка"));
+        assert!(phrases.iter().all(|phrase| !phrase.contains("fortexe")));
+        assert!(phrases.iter().all(|phrase| !phrase.contains("mylancore")));
+    }
+
+    #[test]
+    fn genius_url_validation_is_strict() {
+        assert!(is_genius_url("https://genius.com/Artist-song-lyrics"));
+        assert!(is_genius_url("https://www.genius.com/Artist-song-lyrics"));
+        assert!(!is_genius_url("http://genius.com/Artist-song-lyrics"));
+        assert!(!is_genius_url("https://genius.com@evil.example/"));
+        assert!(!is_genius_url("https://genius.com.evil.example/"));
+        assert!(!is_genius_url("https://evil.example/genius.com/"));
+        assert!(!is_genius_url("file:///C:/Windows/win.ini"));
+    }
+
+    #[test]
+    fn extracts_lyrics_after_non_div_marker_terminates() {
+        // Маркер в span после закрытого div: раньше from не сдвигался и
+        // цикл бесконечно добавлял один и тот же блок.
+        let html = r#"<div></div><span data-lyrics-container="true">x</span>"#;
+        let text = extract_genius_lyrics(html);
+        assert!(text.is_empty());
+    }
+
+    #[test]
+    fn lyrics_search_result_requires_actual_phrase_in_page() {
+        let mut song = serde_json::json!({"title": "Несвязанное название", "primary_artist": {"name": "Неизвестный артист"}});
+        song["__soundwave_lyric_query"] = Value::String(
+            "кто то утром нарисует хуй на щеке неудачника".to_string(),
+        );
+        assert!(search_lyrics_confirmed(
+            &song,
+            "Кто-то утром нарисует хуй на щеке неудачника"
+        ));
+        assert!(!search_lyrics_confirmed(&song, "Это текст совершенно другой песни"));
+    }
+
+    #[test]
+    fn description_verification_does_not_weaken_genius_scoring() {
+        let original = serde_json::json!({
+            "title": "Август (August)", "primary_artist": {"name": "Intelligency"}
+        });
+        let title = "август бассбуст";
+        assert!(score_genius_song(&original, &title_variants(title), &artist_variants("ezhaxx.cc")) < 5);
+        assert!(genius_description_candidate(&original, title));
+        for wrong in ["August (English Version)", "Август навсегда", "Август (English Translation)",
+            "Август (English Version)", "Август (Remix)", "Август (Slowed)", "Август (pa-belarusku version)"] {
+            let song = serde_json::json!({"title": wrong, "primary_artist": {"name": "Intelligency"}});
+            assert!(!genius_description_candidate(&song, title), "{wrong}");
+        }
+        assert!(!genius_description_candidate(&original, "август - Another Artist"));
+        // Не разрешаем матч по отдельному слову многословного названия.
+        assert!(!genius_description_candidate(&original, "август где нас нет"));
+        let description = "Первая длинная строка для проверки\nВторая длинная строка тоже совпадает";
+        let lyrics = "[Куплет]\nПервая длинная строка для проверки (бэк-вокал)\nВторая длинная строка тоже совпадает";
+        assert!(description_confirms_lyrics(description, lyrics));
+        assert!(!description_confirms_lyrics(description, "Совсем другая песня на том же языке"));
+        assert!(!description_confirms_lyrics("Первая длинная строка для проверки", lyrics));
+        assert!(!description_confirms_lyrics("Первая длинная строка для проверки\nПервая длинная строка для проверки", lyrics));
+        assert!(!description_confirms_lyrics("Строка\nЕщё строка", lyrics));
+        assert!(!description_confirms_lyrics("Первая длинная строка для проверки\nПервая длинная строка для проверки", "Первая длинная строка для проверки"));
+    }
+
+    #[test]
     fn rejects_common_genius_title_without_artist() {
         // Для «GLUTTONY» от Anor на Genius нет верной страницы, зато есть
         // чужие песни с тем же однословным названием. Без совпадения
@@ -3276,6 +4644,29 @@ mod tests {
             score >= 5,
             "верная страница должна проходить, получили {score}"
         );
+    }
+
+    #[test]
+    fn reads_title_and_artist_from_genius_page() {
+        // Ссылка из ручной привязки: `<meta property="og:title">` пишет
+        // «Исполнитель – Название Lyrics», название нужно и для показа, и
+        // для поиска таймингов в LRCLIB.
+        let html = r#"<meta property="og:title" content="INSTASAMKA &amp; Ольга Бузова (Olga Buzova) – Я хочу (I Want) Lyrics" />"#;
+        let (title, artist) = genius_page_meta(html);
+        assert_eq!(title.as_deref(), Some("Я хочу (I Want)"));
+        assert_eq!(
+            artist.as_deref(),
+            Some("INSTASAMKA & Ольга Бузова (Olga Buzova)")
+        );
+
+        // Без разделителя название остаётся целым, исполнителя нет.
+        let plain = r#"<meta property="og:title" content="Just A Song Lyrics" />"#;
+        let (title, artist) = genius_page_meta(plain);
+        assert_eq!(title.as_deref(), Some("Just A Song"));
+        assert!(artist.is_none());
+
+        // Страница без og:title не должна падать.
+        assert_eq!(genius_page_meta("<html></html>"), (None, None));
     }
 
     #[test]
@@ -3324,6 +4715,30 @@ mod tests {
         assert!(
             score >= 13,
             "страница ремикса должна проходить, получили {score}"
+        );
+    }
+
+    #[test]
+    fn rejects_same_uploader_other_song_on_lrclib() {
+        // «ШИПЫ/onda andar $chool Репак» от «essencé»: на LRCLIB под тем же
+        // ником лежит другая песня «ШИПЫ Vandal+» (77 с против 73,9 с).
+        // Совпали ник и длительность, а из названия — одно слово из пяти,
+        // причём это исполнитель, а не песня.
+        let entry = serde_json::json!({
+            "trackName": "ШИПЫ Vandal+",
+            "artistName": "essencé",
+            "duration": 77.0
+        });
+
+        let score = score_lrc_track(
+            &entry,
+            "ШИПЫ/onda andar $chool Репак",
+            "essencé",
+            73_894.0,
+        );
+        assert!(
+            score < 6.0,
+            "чужая песня того же ника не должна проходить, получили {score}"
         );
     }
 
@@ -3609,6 +5024,30 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "ходит в сеть: запускать вручную, когда проверяем живой поиск"]
+    async fn live_finds_august_bassboost_original() {
+        // Метаданные перезалива: не slug URL и не предполагаемая длительность.
+        let description = "Мама стерпит, Бог простит\nВыживают лопасти\nБатарейки под язык\nМой добрый мир ко мне привык";
+        let result = get_lyrics("август бассбуст", "ezhaxx.cc", description, 183_631.0).await;
+        assert!(result.found, "текст не найден: {:?}", result.error);
+        assert_eq!(result.url.as_deref(), Some("https://genius.com/Intelligency-august-lyrics"));
+        assert_eq!(result.artist.as_deref(), Some("Intelligency"));
+        assert!(description_confirms_lyrics(description, result.lyrics.as_deref().unwrap_or("")));
+        eprintln!("найден оригинал: {:?} — {:?}, {:?}", result.title, result.artist, result.url);
+    }
+
+    #[tokio::test]
+    #[ignore = "ходит в сеть: запускать вручную, когда проверяем живой поиск"]
+    async fn live_finds_byebye_hardtekk_original() {
+        let result = get_lyrics("emoslut666 bye bye HARDTEKK", "zxvabeat", "", 0.0).await;
+        assert!(result.found, "текст не найден: {:?}", result.error);
+        assert_eq!(result.url.as_deref(), Some("https://genius.com/Emosl4t696-byebye-lyrics"));
+        assert_eq!(result.artist.as_deref().map(str::to_lowercase).as_deref(), Some("emosl4t696"));
+        assert!(result.lyrics.as_deref().is_some_and(|text| !text.trim().is_empty()));
+        eprintln!("найден оригинал: {:?} — {:?}, {:?}", result.title, result.artist, result.url);
+    }
+
+    #[tokio::test]
+    #[ignore = "ходит в сеть: запускать вручную, когда проверяем живой поиск"]
     async fn live_finds_cachalot_by_typo_in_artist() {
         let result = get_lyrics(
             "ondra adar - cachalot.mp3 (ты не про всех, как и я тоже)",
@@ -3623,6 +5062,87 @@ mod tests {
         assert!(
             lyrics.to_lowercase().contains("как и я тоже"),
             "найден чужой текст: {:?} — {:?}",
+            result.title,
+            result.artist
+        );
+        eprintln!("найдено: {:?} — {:?}", result.title, result.artist);
+    }
+
+    #[tokio::test]
+    #[ignore = "ходит в сеть: запускать вручную, когда проверяем живой поиск"]
+    async fn live_finds_ukrainian_anthem() {
+        // «Гимн УКРАИНЫ» (99,8 с) от Nodari Tsirikashvili: на LRCLIB записи
+        // лежат только в украинской орфографии («Гімн України»), тайминги
+        // обязаны найтись через вариант орфографии в поиске.
+        let result = get_synced_lyrics(
+            "Гимн УКРАИНЫ",
+            "Nodari Tsirikashvili",
+            99_808.0,
+        )
+        .await;
+
+        assert!(result.found, "тайминги не найдены: {:?}", result.error);
+        let synced = result.synced_lyrics.clone().unwrap_or_default();
+        assert!(
+            has_lrc_timestamps(&synced),
+            "в найденной записи нет таймингов"
+        );
+        let title = result.title.clone().unwrap_or_default();
+        assert!(
+            normalize_for_match(&title).contains("гимн"),
+            "найден чужой трек: {:?} — {:?}",
+            result.title,
+            result.artist
+        );
+        eprintln!("найдено: {:?} — {:?}", result.title, result.artist);
+    }
+
+    #[tokio::test]
+    #[ignore = "ходит в сеть: запускать вручную, когда проверяем живой поиск"]
+    async fn live_sometimes_plain_finds_right_song() {
+        // «sometimes-mattyeux, princess chelsea» от загрузчика svetilnick:
+        // верная запись на LRCLIB — «Sometimes» от Mattyeux/Princess Chelsea,
+        // а на Genius однословное «sometimes» тянет чужие песни.
+        let result = get_lyrics(
+            "sometimes-mattyeux, princess chelsea",
+            "svetilnick",
+            "",
+            199_783.0,
+        )
+        .await;
+
+        assert!(result.found, "текст не найден: {:?}", result.error);
+        let title = result.title.clone().unwrap_or_default().to_lowercase();
+        let artist = result.artist.clone().unwrap_or_default().to_lowercase();
+        assert!(
+            title.contains("mattyeux") || artist.contains("mattyeux"),
+            "найден чужой текст: {:?} — {:?} ({:?})",
+            result.title,
+            result.artist,
+            result.source
+        );
+        eprintln!(
+            "найдено: {:?} — {:?} (источник {:?})",
+            result.title, result.artist, result.source
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "ходит в сеть: запускать вручную, когда проверяем живой поиск"]
+    async fn live_sometimes_sync_finds_right_song() {
+        let result = get_synced_lyrics(
+            "sometimes-mattyeux, princess chelsea",
+            "svetilnick",
+            199_783.0,
+        )
+        .await;
+
+        assert!(result.found, "тайминги не найдены: {:?}", result.error);
+        let title = result.title.clone().unwrap_or_default().to_lowercase();
+        let artist = result.artist.clone().unwrap_or_default().to_lowercase();
+        assert!(
+            title.contains("mattyeux") || artist.contains("mattyeux"),
+            "найден чужой трек: {:?} — {:?}",
             result.title,
             result.artist
         );

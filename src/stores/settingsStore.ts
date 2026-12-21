@@ -47,8 +47,25 @@ export interface SettingsValues {
   volume: number;
   shuffleOnStart: boolean;
   repeatOnStart: RepeatSetting;
+  /**
+   * Продолжать с последнего трека после запуска приложения. Позиция берётся
+   * с того места, где музыка играла в прошлый раз, и сразу включается.
+   */
+  resumeOnStart: boolean;
   /** DRM-треки не попадают в волну и очередь — только ручное включение. */
   excludeDrmTracks: boolean;
+  /** Приглушать музыку, когда играет другое приложение. */
+  duckVolumeEnabled: boolean;
+  /** Доля громкости во время приглушения (0.1–1). */
+  duckVolumeLevel: number;
+  /** Плавно менять громкость в начале и конце трека. */
+  fadeEnabled: boolean;
+  /** Длительность плавного появления трека, мс. */
+  fadeInMs: number;
+  /** Длительность плавного затихания трека, мс. */
+  fadeOutMs: number;
+  /** Выравнивать громкость между треками по метаданным SoundCloud. */
+  normalizeVolume: boolean;
 
   // Аудио-визуализатор в плеере
   visualizerEnabled: boolean;
@@ -89,7 +106,14 @@ export const DEFAULTS: SettingsValues = {
   volume: 0.8,
   shuffleOnStart: false,
   repeatOnStart: "off",
+  resumeOnStart: true,
   excludeDrmTracks: true,
+  duckVolumeEnabled: false,
+  duckVolumeLevel: 0.2,
+  fadeEnabled: true,
+  fadeInMs: 700,
+  fadeOutMs: 1200,
+  normalizeVolume: false,
 
   visualizerEnabled: false,
   visualizerStyle: "bars",
@@ -187,7 +211,14 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       volume: state.volume,
       shuffleOnStart: state.shuffleOnStart,
       repeatOnStart: state.repeatOnStart,
+      resumeOnStart: state.resumeOnStart,
       excludeDrmTracks: state.excludeDrmTracks,
+      duckVolumeEnabled: state.duckVolumeEnabled,
+      duckVolumeLevel: state.duckVolumeLevel,
+      fadeEnabled: state.fadeEnabled,
+      fadeInMs: state.fadeInMs,
+      fadeOutMs: state.fadeOutMs,
+      normalizeVolume: state.normalizeVolume,
       visualizerEnabled: state.visualizerEnabled,
       visualizerStyle: state.visualizerStyle,
       visualizerHeight: state.visualizerHeight,

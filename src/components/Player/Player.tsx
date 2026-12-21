@@ -125,7 +125,8 @@ export default function Player() {
     ? likedTracks.some((item) => item.id === currentTrack.id)
     : false;
 
-  // Громкость колёсиком мыши над панелью плеера.
+  // Громкость колёсиком мыши — только над регулятором громкости,
+  // иначе прокрутка списка над панелью плеера дёргает звук.
   const changeVolume = (delta: number) => {
     const next = Math.min(1, Math.max(0, volume + delta));
     setVolume(next);
@@ -137,6 +138,8 @@ export default function Player() {
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!currentTrack) return;
+    e.preventDefault();
+    e.stopPropagation();
     changeVolume(e.deltaY > 0 ? -0.04 : 0.04);
   };
 
@@ -186,8 +189,21 @@ export default function Player() {
   // Горячие клавиши
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (target.tagName === "INPUT" || target.tagName === "TEXTAREA") return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      // Не перехватываем клавиши у полей ввода, кнопок, ссылок, select и
+      // других интерактивных элементов: Space должен активировать кнопку,
+      // а стрелки — менять значение списка.
+      if (
+        target.isContentEditable ||
+        ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A", "OPTION"].includes(
+          target.tagName
+        ) ||
+        target.closest('[role="button"], [role="slider"], [contenteditable="true"]')
+      ) {
+        return;
+      }
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
       // В полноэкранном караоке пробелом управляет сам оверлей.
       if (useAppStore.getState().karaokeFullscreen) return;
 
@@ -239,7 +255,7 @@ export default function Player() {
   const currentSec = Math.floor(localProgress * (duration / 1000));
 
   return (
-    <div className="player-bar" onWheel={handleWheel}>
+    <div className="player-bar">
       {/* Фон — визуализатор (рисует звук, если включён в настройках) */}
       <VisualizerCanvas />
 
@@ -445,7 +461,7 @@ export default function Player() {
           <Queue size={19} />
         </button>
 
-        <div className="volume-wrap">
+        <div className="volume-wrap" onWheel={handleWheel}>
           <button className="ctrl-btn" onClick={toggleMute} title="Звук">
             {isMuted || volume === 0 ? (
               <SpeakerX size={18} />

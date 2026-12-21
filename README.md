@@ -315,10 +315,9 @@ npm run package
 `latest.json`. Оба workflow прикрепляют файлы к одному релизу, поэтому
 обновление в настройках находит нужную сборку у любой из версий.
 
-Ключ подписи обновлений лежит вне репозитория
-(`G:\Users\c4elovek\this\AIFiles\.secrets\soundwave-updater.key`), а в GitHub
-записан в секрет `TAURI_SIGNING_PRIVATE_KEY`. Публичный ключ вшит в
-`src-tauri/tauri.conf.json`.
+Ключ подписи обновлений хранится вне репозитория в менеджере секретов
+(в GitHub Actions — секрет `TAURI_SIGNING_PRIVATE_KEY`). Публичный ключ вшит
+в `src-tauri/tauri.conf.json`.
 
 ## Запуск
 

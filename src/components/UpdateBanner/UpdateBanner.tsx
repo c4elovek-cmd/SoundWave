@@ -1,18 +1,17 @@
-import { useEffect, useState } from "react";
-import { ArrowClockwise, CheckCircle, DownloadSimple, SpinnerGap, X } from "../../lib/icons";
-import { showToast } from "../../stores/toastStore";
+import { useEffect, useRef, useState } from "react";
+import { CheckCircle, DownloadSimple, SpinnerGap, X } from "../../lib/icons";
 import { logAction } from "../../lib/actionLog";
 import "./UpdateBanner.css";
 
 /**
  * Плашка обновления.
  *
- * Приложение само проверяет релиз при старте и раз в полчаса. Как только
- * обновление найдено (в Electron — уже скачано), сверху появляется полоса
- * с кнопкой «Обновить и перезапустить».
+ * Приложение само проверяет релиз при старте и периодически. Найденное
+ * обновление устанавливается автоматически без перезапуска и без запроса —
+ * применится при следующем запуске.
  */
 
-type Phase = "available" | "ready" | "installing";
+type Phase = "available" | "installing" | "installed";
 
 interface UpdateState {
   phase: Phase;
@@ -27,6 +26,8 @@ const CHECK_INTERVAL = 60_000;
 export default function UpdateBanner() {
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
+  const installingRef = useRef<string | null>(null);
+  const installRef = useRef<((version: string) => void) | null>(null);
 
   useEffect(() => {
     const api = window.electronAPI;
@@ -34,17 +35,48 @@ export default function UpdateBanner() {
 
     let cancelled = false;
 
-    const adopt = (version: string, phase: Phase) => {
+    const install = async (version: string, auto = false) => {
+      if (cancelled || !api.installUpdate) return;
+      if (installingRef.current === version) return;
+      installingRef.current = version;
+      logAction("update_install", { version, auto });
+      setUpdate({ phase: "installing", version });
+      try {
+        const result = await api.installUpdate();
+        if (cancelled) return;
+        if (result?.ok) {
+          setUpdate({ phase: "installed", version });
+        } else {
+          // Не получилось — сбрасываем, попробуем при следующей проверке.
+          installingRef.current = null;
+          setUpdate(null);
+        }
+      } catch {
+        if (!cancelled) {
+          installingRef.current = null;
+          setUpdate(null);
+        }
+      }
+    };
+
+    installRef.current = (version: string) => void install(version);
+
+    const adopt = (version: string) => {
       if (cancelled || !version) return;
-      // Уже скачанное обновление не понижаем до «доступно».
-      setUpdate((prev) => (prev && prev.phase !== "available" ? prev : { phase, version }));
+      // Установку запускаем только по кнопке: автоскачивание и внезапный
+      // перезапуск во время воспроизведения недопустимы.
+      setUpdate((prev) =>
+        prev && prev.version === version && prev.phase !== "available"
+          ? prev
+          : { phase: "available", version }
+      );
     };
 
     const check = async () => {
       try {
         const result = await api.checkForUpdates?.();
         if (cancelled || !result?.ok || result.upToDate !== false) return;
-        if (result.version) adopt(result.version, "available");
+        if (result.version) adopt(result.version);
       } catch {
         // Нет сети или лента недоступна — молчим, попробуем позже.
       }
@@ -53,20 +85,15 @@ export default function UpdateBanner() {
     const first = window.setTimeout(() => void check(), FIRST_CHECK_DELAY);
     const timer = window.setInterval(() => void check(), CHECK_INTERVAL);
 
-    const offAvailable = api.onUpdateAvailable?.((info) => adopt(info.version, "available"));
-
+    const offAvailable = api.onUpdateAvailable?.((info) => adopt(info.version));
     const offDownloaded = api.onUpdateDownloaded?.((info) => {
-      if (cancelled || !info.version) return;
-      // Скачалось — показываем снова, даже если «доступно» когда-то скрыли.
-      setDismissedVersion(null);
-      setUpdate({ phase: "ready", version: info.version });
+      if (info.version) adopt(info.version);
     });
-
-    // Ошибку скачивания показывает настройки; здесь не мешаем слушать музыку.
     const offError = api.onUpdateError?.(() => {});
 
     return () => {
       cancelled = true;
+      installRef.current = null;
       window.clearTimeout(first);
       window.clearInterval(timer);
       offAvailable?.();
@@ -77,47 +104,21 @@ export default function UpdateBanner() {
 
   if (!update || dismissedVersion === update.version) return null;
 
-  const install = async () => {
-    const api = window.electronAPI;
-    if (!api?.installUpdate) return;
-
-    const version = update.version;
-    const previousPhase = update.phase;
-    logAction("update_install", { version });
-    setUpdate((prev) => (prev ? { ...prev, phase: "installing" } : prev));
-
-    const result = await api.installUpdate();
-    if (result?.ok) return;
-
-    // Не получилось — возвращаем кнопку и объясняем причину.
-    setUpdate((prev) => (prev ? { ...prev, phase: previousPhase } : prev));
-    showToast({
-      kind: "error",
-      title: "Не удалось установить обновление",
-      message: result?.error ?? "Попробуйте позже",
-    });
-  };
-
   const title =
     update.phase === "installing"
-      ? "Обновляем SoundWave…"
-      : update.phase === "ready"
-        ? `Обновление ${update.version} готово`
+      ? "Устанавливается обновление…"
+      : update.phase === "installed"
+        ? `Обновление ${update.version} установлено`
         : `Доступно обновление ${update.version}`;
 
   const subtitle =
     update.phase === "installing"
-      ? "Приложение перезапустится автоматически. Музыка на пару секунд прервётся."
-      : update.phase === "ready"
-        ? "Перезапустите приложение, чтобы применить обновление."
-        : "Скачаем новую версию и перезапустим приложение.";
+      ? "Скачиваем и устанавливаем новую версию в фоне."
+      : update.phase === "installed"
+        ? "Изменения применятся при следующем запуске SoundWave."
+        : "Нажмите «Установить», чтобы скачать новую версию.";
 
-  const Icon =
-    update.phase === "installing"
-      ? SpinnerGap
-      : update.phase === "ready"
-        ? CheckCircle
-        : DownloadSimple;
+  const Icon = update.phase === "installed" ? CheckCircle : DownloadSimple;
 
   return (
     <div className={`update-banner ${update.phase}`} role="status">
@@ -132,33 +133,29 @@ export default function UpdateBanner() {
         </div>
       </div>
 
-      <div className="update-actions">
-        <button
-          className="update-btn update-btn-install"
-          onClick={() => void install()}
-          disabled={update.phase === "installing"}
-        >
-          {update.phase === "installing" ? (
-            <SpinnerGap size={14} weight="bold" className="spin" />
-          ) : (
-            <ArrowClockwise size={14} weight="bold" />
+      {update.phase !== "installing" && (
+        <div className="update-actions">
+          {update.phase === "available" && (
+            <button
+              className="update-install-btn"
+              onClick={() => installRef.current?.(update.version)}
+              title="Установить обновление"
+            >
+              Установить
+            </button>
           )}
-          <span>{update.phase === "installing" ? "Обновляем…" : "Обновить и перезапустить"}</span>
-        </button>
-
-        {update.phase !== "installing" && (
           <button
             className="update-close-btn"
             onClick={() => {
               logAction("update_dismiss", { version: update.version });
               setDismissedVersion(update.version);
             }}
-            title="Скрыть до следующего запуска"
+            title="Скрыть"
           >
             <X size={14} />
           </button>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -7,6 +7,11 @@ import { useDownloadStore } from "./downloadStore";
 import { useSettingsStore } from "./settingsStore";
 import { logAction } from "../lib/actionLog";
 import { errorText } from "../lib/errorText";
+import { disposeFade, prepareTrackFade, refreshPlaybackVolume, stopRetiringAudio, fadeOutAndStop } from "../lib/fade";
+import { attachVolumeNormalizer, detachVolumeNormalizer } from "../lib/normalizer";
+import { releaseAudioGraph } from "../lib/audioGraph";
+import { isDucked } from "../lib/duckState";
+import { forgetResume } from "../lib/resumePlayback";
 
 /** Момент последнего обновления позиции, пока окно было скрыто. */
 let lastHiddenSync = 0;
@@ -96,6 +101,8 @@ interface PlayerState {
    * который уже остановили.
    */
   playToken: number;
+/** Эффективная громкость с учётом приглушения при чужом звуке. */
+effectiveVolume: number;
   /** Пользователь хочет слышать звук (пауза сбрасывает флаг). */
   shouldPlay: boolean;
   /** Трек ожидает восстановления сети для продолжения воспроизведения */
@@ -128,6 +135,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   queueEnd: false,
   allowDrm: false,
   playToken: 0,
+  effectiveVolume: 0.8,
   shouldPlay: false,
   waitingForNetwork: false,
   savedTimeOnDisconnect: 0,
@@ -143,7 +151,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     // Локальный файл — приоритетный источник: играет без сети и
     // начинается мгновенно. Явный путь из опций, метка на треке
     // или ранее найденный файл в папке загрузок.
-    const localPath =
+    let localPath =
       options?.localPath ??
       track.localPath ??
       useDownloadStore.getState().known[track.id] ??
@@ -178,26 +186,43 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const queuePassesDrm = (item: SCTrack) => !excludeDrm || !item.drm || item.id === track.id;
 
     let nextQueue = queue.filter(queuePassesDrm);
-    let nextIndex = index;
 
     if (!nextQueue.some((item) => item.id === track.id)) {
       // Трек выфильтровался из очереди — оставляем его одним.
       nextQueue = [track, ...nextQueue];
-      nextIndex = 0;
     }
+    // Индекс пересчитываем после фильтрации: иначе DRM-треки в начале
+    // очереди сдвигали его, и next()/prev() перескакивали треки.
+    const nextIndex = Math.max(
+      0,
+      nextQueue.findIndex((item) => item.id === track.id)
+    );
 
-    // Гасим предыдущий поток
+    // Старый звук мягко уходит, пока готовится новый поток. Быстрые
+    // повторные переключения не оставляют несколько хвостов одновременно.
+    stopRetiringAudio();
     const prevHls = get().hls;
     const prevAudio = get().audio;
-    if (prevHls) {
-      prevHls.destroy();
-      set({ hls: null });
-    }
+    const fadeSettings = useSettingsStore.getState();
+    // Отвязываем до cleanup: load()/destroy() могут породить поздние события.
+    set({ audio: null, hls: null, isPlaying: false });
+    const releasePrevious = () => {
+      prevHls?.destroy();
+      if (prevAudio) {
+        detachVolumeNormalizer(prevAudio);
+        releaseAudioGraph(prevAudio);
+        prevAudio.removeAttribute("src");
+        prevAudio.load();
+      }
+    };
     if (prevAudio) {
-      prevAudio.pause();
-      prevAudio.removeAttribute("src");
-      prevAudio.load();
-      set({ audio: null });
+      fadeOutAndStop(
+        prevAudio,
+        fadeSettings.fadeEnabled ? fadeSettings.fadeOutMs : 0,
+        releasePrevious
+      );
+    } else {
+      releasePrevious();
     }
 
     set({
@@ -209,8 +234,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       error: null,
     });
 
-    // Скачанный файл играет с диска даже без сети: оффлайн-охрану
-    // и запрос ссылки у SoundCloud пропускаем целиком.
+    // Офлайн: сначала ищем уже скачанный файл (кэш known после перезапуска
+    // пуст), и только если его нет — ждём сеть.
+    if (!localPath && typeof navigator !== "undefined" && !navigator.onLine) {
+      const fallback = await window.electronAPI
+        ?.findDownload?.(track.title, track.user?.username ?? "")
+        .catch(() => null);
+      if (get().playToken !== token) return;
+      if (fallback?.found && fallback.path) {
+        localPath = fallback.path;
+      }
+    }
     if (!localPath && typeof navigator !== "undefined" && !navigator.onLine) {
       set({
         isPlaying: false,
@@ -243,6 +277,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         const fallback = await window.electronAPI
           ?.findDownload?.(track.title, track.user?.username ?? "")
           .catch(() => null);
+        if (get().playToken !== token) return;
         if (fallback?.found && fallback.path) {
           src = localFileUrl(fallback.path);
           isLocal = true;
@@ -269,18 +304,28 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     // Пока шёл запрос, пользователь мог нажать паузу или включить другой трек.
     if (get().playToken !== token) return;
 
+    // Новый трек начинает с нуля до готовности потока; при отключённом
+    // плавном переходе громкость остаётся обычной.
     const audio = new Audio();
     audio.preload = "auto";
-    audio.volume = get().volume;
+    prepareTrackFade(audio, () => get().effectiveVolume, () => useSettingsStore.getState());
+    // Стабилизация вешается на тот же общий аудио-граф, что и визуализатор.
+    attachVolumeNormalizer(audio, useSettingsStore.getState().normalizeVolume);
     audio.muted = get().isMuted;
+    // Публикуем до загрузки источника: даже раннее событие относится к этому audio.
+    set({ audio });
 
     const start = () => {
-      // Трек могли остановить, пока грузился поток.
-      if (get().playToken !== token || !get().shouldPlay) return;
-
+      // После pause/resume токен загрузки уже другой, но сам audio остаётся
+      // текущим. Проверяем его, чтобы повтор одного трека продолжал работать.
+      if (get().audio !== audio || !get().shouldPlay) return;
+      const playbackToken = get().playToken;
+      refreshPlaybackVolume(audio, get().effectiveVolume);
       void audio.play().catch((e) => {
         console.error("Не удалось запустить воспроизведение:", e);
-        if (get().playToken === token) set({ isPlaying: false });
+        if (get().audio === audio && get().playToken === playbackToken) {
+          set({ isPlaying: false });
+        }
       });
     };
 
@@ -295,7 +340,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       hls.on(Hls.Events.MANIFEST_PARSED, start);
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
+        if (get().audio !== audio || !data.fatal) return;
         console.error("Ошибка HLS:", data.type, data.details);
 
         // Не отдаётся ключ шифрования: у SoundCloud такие треки закрыты
@@ -332,21 +377,23 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         }
       });
 
+      set({ hls });
       hls.loadSource(src);
       hls.attachMedia(audio);
-      set({ hls });
     } else {
       audio.src = src;
       audio.addEventListener("canplay", start, { once: true });
     }
 
     audio.addEventListener("loadedmetadata", () => {
-      set({ duration: (audio.duration || 0) * 1000 });
+      if (get().audio !== audio) return;
+      set({ duration: Number.isFinite(audio.duration) ? audio.duration * 1000 : 0 });
     });
 
     audio.addEventListener("timeupdate", () => {
+      if (get().audio !== audio) return;
       const d = audio.duration || 0;
-      if (d <= 0) return;
+      if (!Number.isFinite(d) || d <= 0) return;
 
       // В скрытом окне ререндеры не видны, а ЦП тратится. Обновляем
       // позицию редко — savedTimeOnDisconnect нужен для восстановления
@@ -366,6 +413,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     });
 
     audio.addEventListener("waiting", () => {
+      if (get().audio !== audio) return;
       if (!isLocal && typeof navigator !== "undefined" && !navigator.onLine) {
         set({
           waitingForNetwork: true,
@@ -375,6 +423,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     });
 
     audio.addEventListener("stalled", () => {
+      if (get().audio !== audio) return;
       if (!isLocal && typeof navigator !== "undefined" && !navigator.onLine) {
         set({
           waitingForNetwork: true,
@@ -393,16 +442,21 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     });
 
     audio.addEventListener("ended", () => {
+      if (get().audio !== audio) return;
       const { repeat, next } = get();
       if (repeat === "one") {
         audio.currentTime = 0;
         start();
       } else {
+        disposeFade(audio);
         next();
       }
     });
 
     audio.addEventListener("error", () => {
+      // Событие от старого audio после переключения трека не должно
+      // показывать ошибку у нового.
+      if (get().audio !== audio) return;
       console.error("Ошибка воспроизведения");
       if (isLocal) {
         // Локальный файл: сети тут ни при чём — файл пропал или побился.
@@ -431,9 +485,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   pause: () => {
     const { audio } = get();
-    // Увеличиваем токен: незавершённая загрузка трека отменится.
+    // Пауза остаётся мгновенной: пользователь должен сразу остановить звук,
+    // в том числе затихающий хвост предыдущей песни.
     logAction("pause", { id: get().currentTrack?.id });
     set({ isPlaying: false, shouldPlay: false, playToken: get().playToken + 1 });
+    stopRetiringAudio();
     audio?.pause();
   },
 
@@ -462,6 +518,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
 
     set({ shouldPlay: true });
+    refreshPlaybackVolume(audio, get().effectiveVolume);
     void audio.play().catch(() => set({ isPlaying: false }));
     set({ isPlaying: true });
   },
@@ -529,8 +586,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     logAction("prev", { id: currentTrack?.id, progress });
 
-    // Если прошло > 3 сек — рестарт, иначе предыдущий
-    if (progress > 0.03) {
+    // Если прошло > 3 секунд — рестарт, иначе предыдущий трек.
+    // Считаем в секундах, а не в доле: на длинном треке 3% — это много.
+    const position =
+      get().audio?.currentTime ??
+      (get().duration > 0 ? progress * (get().duration / 1000) : 0);
+    if (position > 3) {
       get().seek(0);
       return;
     }
@@ -570,33 +631,29 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   setVolume: (vol: number) => {
     const { audio, isMuted } = get();
-    logAction("volume", { value: Math.round(vol * 100) / 100 });
+    const value = Math.max(0, Math.min(1, vol));
+    logAction("volume", { value: Math.round(value * 100) / 100 });
 
-    // Громкость и mute — независимые вещи: применяем громкость всегда,
-    // иначе после размута звук остаётся на старом уровне.
-    if (audio) {
-      audio.volume = vol;
-
-      // Громкость выше нуля снимает mute — иначе ползунок выглядит
-      // «мёртвым»: значение меняется, а на экране всё равно ноль.
-      if (isMuted && vol > 0) {
-        audio.muted = false;
-        set({ isMuted: false });
-      }
-    }
-
-    set({ volume: vol });
-    window.electronAPI?.setVolume(vol);
+    // Сравниваем с прежней пользовательской громкостью, а не с новым
+    // значением. Флаг приглушения берём из ducking: со включённой
+    // стабилизацией effectiveVolume бывает ниже volume и без приглушения,
+    // так что угадывать по значениям нельзя.
+    const { duckVolumeEnabled, duckVolumeLevel } = useSettingsStore.getState();
+    const scaled = duckVolumeEnabled && isDucked() ? value * duckVolumeLevel : value;
+    const unmute = isMuted && value > 0;
+    set({ volume: value, effectiveVolume: scaled, ...(unmute ? { isMuted: false } : {}) });
+    if (audio && unmute) audio.muted = false;
+    refreshPlaybackVolume(audio, get().effectiveVolume);
+    window.electronAPI?.setVolume(value);
   },
 
   toggleMute: () => {
-    const { audio, isMuted, volume } = get();
+    const { audio, isMuted } = get();
     logAction("mute", { muted: !isMuted });
-    if (audio) {
-      audio.muted = !isMuted;
-      if (isMuted) audio.volume = volume;
-    }
+    if (!isMuted) stopRetiringAudio();
+    if (audio) audio.muted = !isMuted;
     set({ isMuted: !isMuted });
+    refreshPlaybackVolume(audio, get().effectiveVolume);
   },
 
   setRepeat: (mode: RepeatMode) => {
@@ -655,6 +712,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   clearQueue: () => {
+    // Очередь убрали руками — после перезапуска продолжать нечего.
+    forgetResume();
     set({ queue: [] });
   },
 
@@ -686,15 +745,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       more = await source();
     } catch (e) {
       console.error("Не удалось долить очередь:", e);
-      set({ refilling: false });
+      const current = get();
+      if (current.refill === source || current.queueLoader === source) {
+        set({ refilling: false });
+      }
       return [];
     }
 
     const state = get();
-    // Источник могли убрать (остановка волны, уход со страницы) — тогда
-    // долитый трек включать нельзя: очередь уже другая.
-    if (!state.refill && !state.queueLoader) {
-      set({ refilling: false });
+    // Источник могли заменить (новая волна/страница) — ответ старого
+    // источника нельзя подмешивать в новую очередь.
+    if (state.refill !== source && state.queueLoader !== source) {
       return [];
     }
 
@@ -789,8 +850,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         set({ isPlaying: true });
       } else {
         get().play(currentTrack, queue, queueIndex, { allowDrm });
+        const resumeToken = get().playToken;
+        const resumeTrackId = currentTrack.id;
         if (savedTimeOnDisconnect > 0) {
           setTimeout(() => {
+            if (
+              get().playToken !== resumeToken ||
+              get().currentTrack?.id !== resumeTrackId
+            ) {
+              return;
+            }
             const d = (get().duration || 1) / 1000;
             if (d > 0) get().seek(savedTimeOnDisconnect / d);
           }, 600);
@@ -799,3 +868,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
   },
 }));
+
+// Переключение настройки на ходу: замер включается и выключается без
+// перезапуска трека. Подписка живёт вместе со стором.
+useSettingsStore.subscribe((state, prev) => {
+  if (state.normalizeVolume === prev.normalizeVolume) return;
+  attachVolumeNormalizer(usePlayerStore.getState().audio, state.normalizeVolume);
+});

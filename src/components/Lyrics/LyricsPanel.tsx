@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowSquareOut,
   ArrowsOut,
@@ -21,6 +21,7 @@ import {
   SyncQuality,
 } from "../../lib/lyrics";
 import { BUILTIN_FONTS, CUSTOM_FONT_PREFIX, fontFamilies, fontStack } from "../../lib/fonts";
+import { lyricsLink, setLyricsLink } from "../../lib/lyricsLinks";
 import { KaraokeLine, paintKaraokeWords } from "./KaraokeLine";
 import "./Lyrics.css";
 
@@ -46,6 +47,10 @@ export default function LyricsPanel() {
   const setSetting = useSettingsStore((s) => s.set);
 
   const [activeLine, setActiveLine] = useState(-1);
+  /** Ссылка на Genius, введённая для трека, у которого поиск не нашёл текст. */
+  const [linkDraft, setLinkDraft] = useState("");
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [linkBusy, setLinkBusy] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   /** Момент последней ручной прокрутки текста — пауза для автопрокрутки. */
   const manualScrollAt = useRef(0);
@@ -80,6 +85,57 @@ export default function LyricsPanel() {
     // Панель перезагружает текст только при смене трека.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTrack?.id]);
+
+  // Поле ссылки показывает привязку текущего трека и не тащит чужую.
+  useEffect(() => {
+    setLinkDraft(currentTrack ? lyricsLink(currentTrack) ?? "" : "");
+    setLinkError(null);
+  }, [currentTrack?.id]);
+
+  /**
+   * Взять текст по ссылке на Genius. Привязка сохраняется только после
+   * успешной загрузки: опечатка в адресе не должна осесть в настройках и
+   * глушить обычный поиск на каждом открытии трека.
+   */
+  const applyLink = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!currentTrack) return;
+
+    const url = linkDraft.trim();
+    if (!url) {
+      setLyricsLink(currentTrack.id, null);
+      setLinkError(null);
+      void load(currentTrack, { refresh: true });
+      return;
+    }
+
+    const api = window.electronAPI;
+    if (!api?.getLyricsFromUrl) {
+      setLinkError("ссылки поддерживает только приложение на Tauri");
+      return;
+    }
+
+    const track = currentTrack;
+    setLinkBusy(true);
+    setLinkError(null);
+    try {
+      const response = await api.getLyricsFromUrl(url, track.title);
+      // Пока грузилась страница, пользователь мог переключить трек:
+      // не сохраняем ссылку и не перетираем состояние другого трека.
+      if (usePlayerStore.getState().currentTrack?.id !== track.id) return;
+      if (!response?.found) {
+        setLinkError(response?.error ?? "по этой ссылке текст не нашёлся");
+        return;
+      }
+      setLyricsLink(track.id, url);
+      await load(track, { refresh: true });
+    } catch (e) {
+      if (usePlayerStore.getState().currentTrack?.id !== track.id) return;
+      setLinkError(e instanceof Error ? e.message : "не удалось получить текст");
+    } finally {
+      setLinkBusy(false);
+    }
+  };
 
   // Точные тайминги нужны в караоке; по настройке — и всегда.
   // Для speed up / slowed версий не ищем: у них другой темп, и тайминги
@@ -162,6 +218,13 @@ export default function LyricsPanel() {
   };
 
   const canRetry = !loading && Boolean(error) && Boolean(currentTrack);
+
+  // Поиск заново: сбрасываем кэш песни (наш и бэкенда) и запускаем запрос
+  // заново. Без сброса кнопка возвращала бы тот же запомненный промах.
+  const retrySearch = () => {
+    if (!currentTrack) return;
+    void load(currentTrack, { refresh: true });
+  };
 
   return (
     <aside className="lyrics-panel">
@@ -334,13 +397,28 @@ export default function LyricsPanel() {
             <WarningCircle size={24} />
             <span>{error}</span>
             {canRetry && (
-              <button
-                className="lyrics-retry"
-                onClick={() => void load(currentTrack)}
-              >
+              <button className="lyrics-retry" onClick={retrySearch}>
                 Попробовать снова
               </button>
             )}
+
+            {/* Перезаливы без исполнителя оригинала поиском не находятся —
+                адрес страницы с текстом можно указать вручную. */}
+            <form className="lyrics-link" onSubmit={applyLink}>
+              <input
+                className="lyrics-link-input"
+                type="url"
+                inputMode="url"
+                spellCheck={false}
+                placeholder="Ссылка на genius.com"
+                value={linkDraft}
+                onChange={(event) => setLinkDraft(event.target.value)}
+              />
+              <button className="lyrics-retry" type="submit" disabled={linkBusy}>
+                {linkBusy ? "Загружаю…" : "Взять текст"}
+              </button>
+              {linkError && <span className="lyrics-link-error">{linkError}</span>}
+            </form>
           </div>
         )}
 

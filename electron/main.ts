@@ -210,6 +210,53 @@ const SC_PARTITION = "persist:soundcloud";
 // Внутренний API веб-версии SoundCloud
 const API_V2 = "https://api-v2.soundcloud.com";
 
+/** Хосты, куда можно отправлять cookies и OAuth-токен SoundCloud. */
+const SC_API_HOSTS = new Set(["api-v2.soundcloud.com", "api.soundcloud.com"]);
+
+/**
+ * Собирает URL внутреннего API. Абсолютные ссылки из `next_href` или от
+ * рендерера допускаются только на https-хосты SoundCloud API: иначе
+ * cookies и OAuth утекли бы на чужой сервер.
+ */
+function resolveScApiUrl(path: string): URL {
+  const url = path.startsWith("http")
+    ? new URL(path)
+    : new URL(`${API_V2}${path.startsWith("/") ? path : `/${path}`}`);
+  if (
+    url.protocol !== "https:" ||
+    !SC_API_HOSTS.has(url.hostname) ||
+    url.username ||
+    url.password ||
+    url.port
+  ) {
+    throw new Error("Недопустимый адрес SoundCloud API");
+  }
+  return url;
+}
+
+function isLocalAppUrl(url: string): boolean {
+  return (
+    url.startsWith("file://") ||
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(url)
+  );
+}
+
+/** Запрещает удалённым страницам в окне входа доступ к камере/микрофону и т.п. */
+function setupSessionPermissions() {
+  const ses = session.fromPartition(SC_PARTITION);
+  const decide = (url: string, permission: string): boolean =>
+    isLocalAppUrl(url) &&
+    (permission === "clipboard-read" ||
+      permission === "clipboard-sanitized-write");
+
+  ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    callback(decide(String(details?.requestingUrl ?? ""), permission));
+  });
+  ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
+    return decide(String(requestingOrigin ?? ""), permission);
+  });
+}
+
 // SoundCloud отдаёт 401 на запросы без нормального User-Agent
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -2404,6 +2451,11 @@ async function restartAgentApi(): Promise<void> {
  */
 let currentUserId: number | null = null;
 
+/** Сбрасывает кэш ID при смене аккаунта/выходе, иначе запросы идут по старому ID. */
+function resetCurrentUserId() {
+  currentUserId = null;
+}
+
 async function getCurrentUserId(): Promise<number> {
   if (currentUserId) return currentUserId;
 
@@ -2577,6 +2629,32 @@ function createAuthWindow(hash = "/auth"): BrowserWindow {
   authWindow.webContents.on("did-navigate", onNavigate);
   authWindow.webContents.on("did-navigate-in-page", onNavigate);
 
+  // В окне входа разрешаем только собственные страницы, SoundCloud и
+  // известные OAuth-провайдеры. Остальные ссылки — в системный браузер.
+  const allowedAuthUrl = (raw: string): boolean => {
+    try {
+      const url = new URL(raw);
+      if (url.protocol === "file:") return true;
+      if (url.protocol !== "https:") return false;
+      return (
+        /(^|\.)soundcloud\.com$/i.test(url.hostname) ||
+        /(^|\.)(google\.com|apple\.com|facebook\.com)$/i.test(url.hostname)
+      );
+    } catch {
+      return false;
+    }
+  };
+  authWindow.webContents.on("will-navigate", (event, target) => {
+    if (allowedAuthUrl(target)) return;
+    event.preventDefault();
+    if (/^https?:/i.test(target)) void shell.openExternal(target);
+  });
+  authWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (allowedAuthUrl(url)) return { action: "allow" };
+    if (/^https?:/i.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+
   loadAppRoute(authWindow, hash);
   log.info("Окно входа создано");
 
@@ -2618,6 +2696,7 @@ async function finishLogin() {
   const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
   setStore("scCookies", cookieHeader);
   setStore("loggedIn", true);
+  resetCurrentUserId();
 
   mainWindow?.webContents.send("auth-success", cookieHeader);
   authWindow.close();
@@ -3011,30 +3090,49 @@ function setupIPC() {  // Получить сохранённые настрой
   // скачивания должна показывать, куда лёг трек, а не запускать плеер.
   ipcMain.handle("open-path", async (_event, target: string) => {
     try {
-      const resolved =
-        target === "downloads" || !target
-          ? app.getPath("downloads")
-          : target === "soundpad"
-            ? soundpadDir()
-            : target === "steam-soundpad"
-              ? steamSoundpadDir() ?? target
-              : target;
-      if (resolved.includes(":") && !resolved.startsWith("http")) {
-        let isFile = false;
-        try {
-          isFile = statSync(resolved).isFile();
-        } catch {
-          isFile = false;
-        }
+      const downloads = path.resolve(app.getPath("downloads"));
+      const soundpad = path.resolve(soundpadDir());
+      const steam = steamSoundpadDir();
+      const steamPath = steam ? path.resolve(steam) : null;
 
-        if (isFile) {
-          shell.showItemInFolder(resolved);
-        } else {
-          await shell.openPath(resolved);
-        }
-      } else {
-        shell.showItemInFolder(resolved);
+      if (target === "downloads" || !target) {
+        await shell.openPath(downloads);
+        return { ok: true };
       }
+      if (target === "soundpad") {
+        await shell.openPath(soundpad);
+        return { ok: true };
+      }
+      if (target === "steam-soundpad") {
+        if (!steamPath) return { ok: false, error: "Steam SoundPad не установлен" };
+        await shell.openPath(steamPath);
+        return { ok: true };
+      }
+
+      // Произвольный путь открываем только на показ в проводнике и только
+      // если файл лежит в одной из папок приложения — никаких запусков exe.
+      const candidate = path.resolve(target);
+      const allowedRoots = [downloads, soundpad, steamPath].filter(
+        (dir): dir is string => Boolean(dir)
+      );
+      const inside = allowedRoots.some(
+        (dir) =>
+          candidate.toLowerCase() === dir.toLowerCase() ||
+          candidate.toLowerCase().startsWith(`${dir.toLowerCase()}${path.sep}`)
+      );
+      if (!inside) {
+        return { ok: false, error: "Файл лежит вне папок SoundWave" };
+      }
+      let isFile = false;
+      try {
+        isFile = statSync(candidate).isFile();
+      } catch {
+        isFile = false;
+      }
+      if (!isFile) {
+        return { ok: false, error: "Файл не найден" };
+      }
+      shell.showItemInFolder(candidate);
       return { ok: true };
     } catch (e) {
       const message = e instanceof Error ? e.message : "Не удалось открыть файл";
@@ -3610,9 +3708,11 @@ function setupIPC() {  // Получить сохранённые настрой
     ) => {
       const id = await getClientId();
 
-      const url = path.startsWith("http")
-        ? new URL(path)
-        : new URL(`${API_V2}${path.startsWith("/") ? path : `/${path}`}`);
+      const upperMethod = method.toUpperCase();
+      if (!["POST", "PUT", "DELETE"].includes(upperMethod)) {
+        throw new Error("Метод не поддерживается для записи");
+      }
+      const url = resolveScApiUrl(path);
 
       if (!url.searchParams.has("client_id")) url.searchParams.set("client_id", id);
       for (const [key, value] of Object.entries(params ?? {})) {
@@ -3621,7 +3721,7 @@ function setupIPC() {  // Получить сохранённые настрой
 
       const res = await withScThrottle(async () =>
         fetch(url.toString(), {
-          method: method.toUpperCase(),
+          method: upperMethod,
           headers: await apiHeaders(),
         })
       );
@@ -3731,9 +3831,7 @@ function setupIPC() {  // Получить сохранённые настрой
     async (_event, path: string, params: Record<string, string | number> = {}) => {
       const id = await getClientId();
 
-      const url = path.startsWith("http")
-        ? new URL(path)
-        : new URL(`${API_V2}${path.startsWith("/") ? path : `/${path}`}`);
+      const url = resolveScApiUrl(path);
 
       if (!url.searchParams.has("client_id")) url.searchParams.set("client_id", id);
       for (const [key, value] of Object.entries(params ?? {})) {
@@ -3875,13 +3973,25 @@ function setupIPC() {  // Получить сохранённые настрой
     }
   );
 
+  // Сброс кэша текстов и таймингов: «Попробовать снова» должно ходить в сеть,
+  // а не отдавать запомненный промах.
+  ipcMain.handle("lyrics-cache-clear", () => {
+    geniusCache.clear();
+    lrclibCache.clear();
+    return true;
+  });
+
   // Внешние ссылки открываем в системном браузере, а не в новом окне Electron.
-  // Разрешаем только https и только Genius — мало ли что придёт из рендерера.
+  // Разрешаем https (SoundCloud, Genius, Discord, GitHub и т.д.) и http
+  // только для локального OpenAPI — file:/javascript: и прочие схемы нельзя.
   ipcMain.handle("open-external", async (_event, rawUrl: string) => {
     try {
       const url = new URL(String(rawUrl));
-      if (url.protocol !== "https:") return false;
-      if (!/(^|\.)genius\.com$/i.test(url.hostname)) return false;
+      const isHttps = url.protocol === "https:";
+      const isLocalHttp =
+        url.protocol === "http:" &&
+        (url.hostname === "127.0.0.1" || url.hostname === "localhost");
+      if (!isHttps && !isLocalHttp) return false;
       await shell.openExternal(url.toString());
       return true;
     } catch {
@@ -3973,6 +4083,7 @@ function setupIPC() {  // Получить сохранённые настрой
     const cookieHeader = await getCookieHeader();
     setStore("scCookies", cookieHeader);
     setStore("loggedIn", true);
+    resetCurrentUserId();
     mainWindow?.webContents.send("auth-success", cookieHeader);
     authWindow?.close();
     authWindow = null;
@@ -3996,6 +4107,7 @@ function setupIPC() {  // Получить сохранённые настрой
   ipcMain.handle("logout", async () => {
     setStore("loggedIn", false);
     setStore("scCookies", null);
+    resetCurrentUserId();
     try {
       const ses = session.fromPartition(SC_PARTITION);
       await ses.clearStorageData({ storages: ["cookies"] });
@@ -4398,6 +4510,7 @@ if (!hasSingleInstanceLock) {
     // Убираем стандартное меню File / Edit / View / Window / Help.
     // Контекстное меню трея задаётся отдельно и продолжает работать.
     Menu.setApplicationMenu(null);
+    setupSessionPermissions();
     createWindow();
     createTray();
     registerGlobalShortcuts();

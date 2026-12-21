@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -33,14 +35,15 @@ jobs:
       - name: Сборка и упаковка
         run: npm run package
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Подпись не настроена — не ищем сертификаты на машине.
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
       - name: Прикрепление файлов к релизу
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $assets = @(Get-ChildItem -Path release -File | Where-Object { $_.Extension -in ".exe", ".blockmap" } | ForEach-Object { $_.FullName })
           if (-not $assets) { throw "Артефакты не найдены в release/" }
 

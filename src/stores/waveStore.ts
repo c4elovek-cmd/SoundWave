@@ -13,6 +13,7 @@ import { logAction } from "../lib/actionLog";
 import { usePlayerStore } from "./playerStore";
 import { useSettingsStore } from "./settingsStore";
 import { errorText } from "../lib/errorText";
+import { forgetResume } from "../lib/resumePlayback";
 
 const MODE_KEY = "sw-wave-mode";
 const PLAYED_KEY = "sw-wave-played";
@@ -72,6 +73,54 @@ function blockedArtists(scores: Record<number, number>): Set<number> {
   );
 }
 
+type PreparedWave =
+  | { status: "ok"; tracks: SCTrack[] }
+  | { status: "empty" }
+  | { status: "error"; error: string };
+
+/**
+ * Собрать первую пачку волны. Ничего не проигрывает и не трогает очередь —
+ * этим занимаются `start` и `startInBackground`, поэтому восстановление
+ * после перезапуска может взять только саму подборку.
+ */
+async function prepareWave(): Promise<PreparedWave> {
+  const seed = await loadWaveSeed();
+
+  if (seed.likes.length === 0 && seed.followings.length === 0) {
+    useWaveStore.setState({
+      error: "Поставь несколько лайков или подпишись на артистов — и волна соберётся сама.",
+    });
+    return { status: "error", error: "Нет данных для волны" };
+  }
+
+  useWaveStore.setState({ seed });
+
+  const { played, disliked, artistScores, mode } = useWaveStore.getState();
+  const collected = await collectWaveCandidates({
+    seed,
+    mode,
+    exclude: new Set([...played, ...disliked]),
+    blockedArtists: blockedArtists(artistScores),
+    limit: 14,
+  });
+
+  // Настройка «исключать DRM»: защищённые треки не попадают в волну.
+  const excludeDrm = useSettingsStore.getState().excludeDrmTracks;
+  const tracks = excludeDrm ? collected.filter((track) => !track.drm) : collected;
+
+  if (tracks.length === 0) {
+    if (collected.length > 0) {
+      const error =
+        "Все кандидаты волны защищены DRM — отключи исключение DRM в настройках плеера";
+      useWaveStore.setState({ error });
+      return { status: "error", error };
+    }
+    return { status: "empty" };
+  }
+
+  return { status: "ok", tracks };
+}
+
 interface WaveState {
   active: boolean;
   loading: boolean;
@@ -85,6 +134,12 @@ interface WaveState {
   error: string | null;
 
   start: () => Promise<void>;
+  /**
+   * Запустить волну, не подменяя текущий трек: ставится только долив
+   * очереди. Нужно восстановлению после перезапуска, когда очередь уже
+   * играет с сохранённого места.
+   */
+  startInBackground: () => Promise<boolean>;
   restart: () => Promise<void>;
   stop: () => void;
   setMode: (mode: WaveMode) => void;
@@ -110,50 +165,56 @@ export const useWaveStore = create<WaveState>((set, get) => ({
     set({ loading: true, error: null });
 
     try {
-      const seed = await loadWaveSeed();
+      const first = await prepareWave();
 
-      if (seed.likes.length === 0 && seed.followings.length === 0) {
-        set({
-          loading: false,
-          error: "Поставь несколько лайков или подпишись на артистов — и волна соберётся сама.",
-        });
+      if (first.status === "error") {
+        set({ loading: false, error: first.error });
         return;
       }
-
-      set({ seed });
-
-      const { played, disliked, artistScores, mode } = get();
-      const collected = await collectWaveCandidates({
-        seed,
-        mode,
-        exclude: new Set([...played, ...disliked]),
-        blockedArtists: blockedArtists(artistScores),
-        limit: 14,
-      });
-
-      // Настройка «исключать DRM»: защищённые треки не попадают в волну.
-      const excludeDrm = useSettingsStore.getState().excludeDrmTracks;
-      const tracks = excludeDrm ? collected.filter((track) => !track.drm) : collected;
-
-      if (tracks.length === 0) {
-        set({
-          loading: false,
-          error: collected.length > 0
-            ? "Все кандидаты волны защищены DRM — отключи исключение DRM в настройках плеера"
-            : "Не удалось собрать волну. Попробуй ещё раз — SoundCloud мог не ответить.",
-        });
+      if (first.status === "empty") {
+        set({ loading: false });
         return;
       }
 
       const player = usePlayerStore.getState();
       player.setRefill(() => useWaveStore.getState().refill());
-      player.play(tracks[0], tracks, 0, { allowDrm: true });
+      player.play(first.tracks[0], first.tracks, 0, { allowDrm: true });
       set({ active: true, loading: false });
     } catch (e) {
       set({
         loading: false,
         error: errorText(e, "Не удалось собрать волну"),
       });
+    }
+  },
+
+  startInBackground: async () => {
+    if (get().loading) return false;
+
+    logAction("wave.start.background", { mode: get().mode });
+    set({ loading: true, error: null });
+
+    try {
+      const first = await prepareWave();
+
+      if (first.status !== "ok") {
+        set({
+          loading: false,
+          error: first.status === "error" ? first.error : null,
+        });
+        return false;
+      }
+
+      // Текущий трек не трогаем: волна только продолжит очередь после него.
+      usePlayerStore.getState().setRefill(() => useWaveStore.getState().refill());
+      set({ active: true, loading: false });
+      return true;
+    } catch (e) {
+      set({
+        loading: false,
+        error: errorText(e, "Не удалось собрать волну"),
+      });
+      return false;
     }
   },
 
@@ -169,6 +230,8 @@ export const useWaveStore = create<WaveState>((set, get) => ({
     const player = usePlayerStore.getState();
     player.setRefill(null);
     player.pause();
+    // Волну выключили вручную — после перезапуска её не продолжаем.
+    forgetResume();
     set({ active: false });
   },
 

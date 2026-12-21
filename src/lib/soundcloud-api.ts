@@ -24,6 +24,11 @@ export function getAuthCookies(): string | null {
 // ID текущего пользователя: нужен для приватных коллекций
 let currentUserId: number | null = null;
 
+/** Сброс кэша ID при выходе/смене аккаунта. */
+export function resetCurrentUserId() {
+  currentUserId = null;
+}
+
 /**
  * Запрос к внутреннему API SoundCloud через main-процесс.
  * Путь может быть относительным ("/search") или абсолютным (next_href).
@@ -137,6 +142,20 @@ export const scApi = {
       url: string;
       protocol: string;
     }>;
+  },
+
+  // Открыть ссылку SoundCloud (трек/автор/плейлист) — /resolve
+  //
+  // Понимает и короткие ссылки on.soundcloud.com. Нужен, когда в поиск
+  // вставили URL: текстовый поиск SoundCloud по ссылке ничего не находит.
+  async resolve(url: string): Promise<{
+    kind?: string;
+    id?: number;
+    title?: string;
+    username?: string;
+    [key: string]: unknown;
+  }> {
+    return apiRequest("/resolve", { url });
   },
 
   // Поиск

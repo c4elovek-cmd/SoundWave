@@ -1,5 +1,7 @@
 @import "./themes.css";
 @import "./styles.css";
+@import "./night-console.css";
+@import "./liquid-glass.css";
 
 * {
   margin: 0;

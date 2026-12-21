@@ -32,7 +32,7 @@ import AuthPage from "./pages/AuthPage";
 import ManualAuthPage from "./pages/ManualAuthPage";
 import { useAppStore } from "./stores/appStore";
 import { usePlayerStore } from "./stores/playerStore";
-import { setAuthCookies } from "./lib/soundcloud-api";
+import { resetCurrentUserId, setAuthCookies } from "./lib/soundcloud-api";
 import { startAgentBridge } from "./lib/agentBridge";
 import { syncCustomFonts } from "./lib/fonts";
 import { pushDiscordPresence } from "./lib/discordPresence";
@@ -41,6 +41,15 @@ import { setActionLogEnabled } from "./lib/actionLog";
 import { useSettingsStore } from "./stores/settingsStore";
 import { useLyricsStore } from "./stores/lyricsStore";
 import { initNetworkMonitoring, useNetworkStore } from "./stores/networkStore";
+import { initDucking } from "./lib/ducking";
+import { initMediaSession } from "./lib/mediaSession";
+import {
+  forgetResume,
+  restoreResumePlayback,
+  scheduleResumeSave,
+  RESUME_SAVE_INTERVAL_MS,
+} from "./lib/resumePlayback";
+import { useWaveStore } from "./stores/waveStore";
 import "./stores/historyStore";
 import "./components/Layout/Layout.css";
 
@@ -109,6 +118,13 @@ export default function App() {
     };
   }, []);
 
+  // Приглушение музыки при звуке от других приложений (настройка в плеере).
+  useEffect(() => initDucking(), []);
+
+  // Карточка трека для системных медиа-контролей: обложка, автор и название
+  // видны лончерам, оверлеям и шторке громкости.
+  useEffect(() => initMediaSession(), []);
+
   // Настройки внешнего вида: анимации, плотность и стиль оформления.
   useEffect(() => {
     const apply = () => {
@@ -152,6 +168,106 @@ export default function App() {
     player.setVolume(settings.volume);
     player.setRepeat(settings.repeatOnStart);
     if (settings.shuffleOnStart && !player.isShuffled) player.toggleShuffle();
+  }, []);
+
+  // Продолжение музыки после перезапуска (настройка плеера). Снимок хранит
+  // трек, очередь и позицию: закрыл приложение на середине песни — открыл,
+  // и она играет с того же места.
+  useEffect(() => {
+    const collect = (immediate: boolean): void => {
+      // Настройка выключена — снимок не нужен и старый не храним.
+      if (!useSettingsStore.getState().resumeOnStart) {
+        forgetResume();
+        return;
+      }
+
+      const player = usePlayerStore.getState();
+      const track = player.currentTrack;
+      if (!track) return;
+
+      scheduleResumeSave(
+        {
+          track,
+          queue: player.queue,
+          index: player.queueIndex,
+          position: player.audio?.currentTime ?? player.progress * (player.duration / 1000),
+          shuffle: player.isShuffled,
+          repeat: player.repeat,
+          // Источник долива — волна: после запуска она собирается заново.
+          wave: player.refill !== null,
+        },
+        immediate
+      );
+    };
+
+    // Музыку выключили совсем — продолжать нечего.
+    const forget = () => forgetResume();
+
+    const unsub = usePlayerStore.subscribe((state, prev) => {
+      if (state.currentTrack?.id !== prev.currentTrack?.id) {
+        if (state.currentTrack) collect(true);
+        else forget();
+        return;
+      }
+
+      if (!state.currentTrack) return;
+
+      // Пауза, возобновление и смена режима — заметные события.
+      if (!state.shouldPlay || state.isPlaying !== prev.isPlaying) collect(true);
+
+      // Волну остановили (refill снят) — трек остаётся, но очередь больше
+      // не бесконечная: у следующего запуска её продолжать не нужно.
+      if (prev.refill !== null && state.refill === null) collect(true);
+    });
+
+    // Позиция меняется часто — обновляем снимок размеренно, а не на каждый
+    // тик времени: запись в localStorage на каждом timeupdate заметна.
+    const interval = window.setInterval(() => {
+      if (!usePlayerStore.getState().isPlaying) return;
+      collect(false);
+    }, RESUME_SAVE_INTERVAL_MS);
+
+    // Закрытие окна: успеваем записать последнюю позицию.
+    const flush = () => collect(true);
+    window.addEventListener("beforeunload", flush);
+    window.addEventListener("pagehide", flush);
+
+    // Восстановление: только если включено в настройках и что-то было.
+    let cancelled = false;
+    const started = window.setTimeout(() => {
+      if (cancelled) return;
+      if (!useSettingsStore.getState().resumeOnStart) return;
+      // В окне входа музыки нет — там восстанавливать нечего.
+      if (window.location.hash.startsWith("#/auth")) return;
+
+      void restoreResumePlayback({
+        play: (track, queue, index, options) =>
+          usePlayerStore.getState().play(track, queue, index, options),
+        seekTo: (seconds) => usePlayerStore.getState().seekTo(seconds),
+        setRepeat: (mode) => usePlayerStore.getState().setRepeat(mode),
+        toggleShuffle: () => usePlayerStore.getState().toggleShuffle(),
+        isShuffled: () => usePlayerStore.getState().isShuffled,
+        startWave: () => useWaveStore.getState().startInBackground(),
+        hasWaveSource: () => usePlayerStore.getState().refill !== null,
+        attachWave: () => {
+          usePlayerStore.getState().setRefill(() => useWaveStore.getState().refill());
+          useWaveStore.setState({ active: true });
+        },
+        ready: () => useAppStore.getState().isLoggedIn,
+        isPlaying: () => usePlayerStore.getState().isPlaying,
+        currentTrackId: () => usePlayerStore.getState().currentTrack?.id,
+        hasDuration: () => usePlayerStore.getState().duration > 0,
+      });
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(started);
+      window.clearInterval(interval);
+      unsub();
+      window.removeEventListener("beforeunload", flush);
+      window.removeEventListener("pagehide", flush);
+    };
   }, []);
 
   // Свои шрифты: регистрируем в document.fonts при старте.
@@ -231,6 +347,8 @@ export default function App() {
 
   // Discord Rich Presence: держим активность в текущем состоянии.
   useEffect(() => {
+    // В окне входа нет плеера — не сбрасываем статус главного окна.
+    if (window.location.hash.startsWith("#/auth")) return;
     pushDiscordPresence();
 
     return usePlayerStore.subscribe((state, prev) => {
@@ -269,14 +387,27 @@ export default function App() {
     // Раньше офлайн-старт сбрасывал вход, и приложение оставалось
     // «разлогиненным» даже после появления сети.
     let meRetries = 0;
+    // Поколение сессии: ответы /me от старого входа не должны возвращать
+    // «вошёл» после выхода или смены аккаунта.
+    let sessionEpoch = 0;
+    let retryTimer: number | undefined;
+    const clearRetryTimer = () => {
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+    };
     const fetchProfile = () => {
+      const epoch = sessionEpoch;
       void import("./lib/soundcloud-api")
         .then(({ scApi }) => scApi.getMe())
         .then((me) => {
+          if (epoch !== sessionEpoch) return;
           meRetries = 0;
           setLoggedIn(true, me);
         })
         .catch((e) => {
+          if (epoch !== sessionEpoch) return;
           const message = e instanceof Error ? e.message : String(e ?? "");
           if (/401|403|unauthorized/i.test(message)) {
             setLoggedIn(false);
@@ -285,12 +416,16 @@ export default function App() {
           // Сети нет или SoundCloud не ответил — пробуем ещё несколько раз.
           if (meRetries < 10) {
             meRetries += 1;
-            window.setTimeout(fetchProfile, 15_000);
+            clearRetryTimer();
+            retryTimer = window.setTimeout(fetchProfile, 15_000);
           }
         });
     };
 
     const applySession = (cookies: string) => {
+      sessionEpoch += 1;
+      clearRetryTimer();
+      resetCurrentUserId();
       setAuthCookies(cookies);
       setLoggedIn(true);
       fetchProfile();
@@ -319,18 +454,25 @@ export default function App() {
 
     // Подписки на события
     window.electronAPI.onAuthSuccess(async (cookies) => {
+      sessionEpoch += 1;
+      const epoch = sessionEpoch;
+      clearRetryTimer();
+      resetCurrentUserId();
       setAuthCookies(cookies);
       // Загружаем профиль
       try {
         const { scApi } = await import("./lib/soundcloud-api");
         const me = await scApi.getMe();
-        setLoggedIn(true, me);
+        if (epoch === sessionEpoch) setLoggedIn(true, me);
       } catch {
-        setLoggedIn(true);
+        if (epoch === sessionEpoch) setLoggedIn(true);
       }
     });
 
     window.electronAPI.onLoggedOut(() => {
+      sessionEpoch += 1;
+      clearRetryTimer();
+      resetCurrentUserId();
       setLoggedIn(false);
     });
 
@@ -343,6 +485,7 @@ export default function App() {
 
     return () => {
       unsubReconnect();
+      clearRetryTimer();
       // Отписываемся от всех каналов, на которые подписались выше.
       // В режиме разработки React вызывает эффект дважды — без этого
       // команда play/pause срабатывала бы дважды, то есть никак.

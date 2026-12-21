@@ -1,6 +1,13 @@
 export {};
 
 declare global {
+  /** Свой значок приложения: путь на диске и предпросмотр data-URL. */
+  interface AppIcon {
+    path: string;
+    custom: boolean;
+    preview: string;
+  }
+
   interface Window {
     electronAPI: {
       getConfig: () => Promise<{
@@ -54,6 +61,19 @@ declare global {
         /** Трек — speed up / slowed версия: текст есть, караоке не имеет смысла. */
         tempoModified?: boolean;
       }>;
+      /** Текст по прямой ссылке на страницу Genius (ручная привязка трека). */
+      getLyricsFromUrl?: (
+        url: string,
+        title: string
+      ) => Promise<{
+        found: boolean;
+        title?: string;
+        artist?: string;
+        url?: string;
+        lyrics?: string;
+        error?: string;
+        tempoModified?: boolean;
+      }>;
       openExternal: (url: string) => Promise<boolean>;
       getSyncedLyrics: (
         title: string,
@@ -71,6 +91,8 @@ declare global {
         /** Откуда взяты тайминги: lrclib, karalyr, lrcmux, unison. */
         source?: string;
       }>;
+      /** Сбросить кэш текстов и таймингов — повторный поиск пойдёт в сеть. */
+      clearLyricsCache?: () => Promise<boolean>;
       onAgentRequest: (
         callback: (request: { id: string; type: string; payload?: unknown }) => void
       ) => () => void;
@@ -130,6 +152,21 @@ declare global {
       }>;
       /** Саундпад: удалить сохранённый файл. */
       soundpadDelete: (path: string) => Promise<{ ok: boolean; error?: string }>;
+      /** Саундпад: диалог выбора файлов с диска → готовые записи. */
+      soundpadImportDialog: () => Promise<
+        { name: string; path: string; duration: number }[]
+      >;
+      /** Саундпад: импорт конкретного файла (без диалога). */
+      soundpadImport: (
+        source: string,
+        title: string,
+        artist: string
+      ) => Promise<{ ok: boolean; path?: string; duration?: number; error?: string }>;
+      /** Саундпад: нажат глобальный хоткей N (1..9). */
+      onSoundpadHotkey: (callback: (index: number) => void) => () => void;
+      /** Саундпад: глобальные хоткеи Ctrl+Alt+1..9. */
+      setSoundpadHotkeys: (enabled: boolean) => Promise<boolean>;
+      getSoundpadHotkeys: () => Promise<boolean>;
       onDownloadProgress: (
         callback: (info: {
           trackId: number;
@@ -139,6 +176,8 @@ declare global {
           error?: string;
         }) => void
       ) => () => void;
+      /** Чужой звук активен (играет другое приложение) — для приглушения. */
+      onOtherAudioActive: (callback: (active: boolean) => void) => () => void;
 
       windowToggleMaximize: () => Promise<boolean>;
       windowIsMaximized: () => Promise<boolean>;
@@ -218,6 +257,8 @@ declare global {
       ) => Promise<{ ok: boolean; channel?: string }>;
       // Текущий канал обновлений
       getUpdateChannel: () => Promise<string>;
+      getUpdateManifestUrl: () => Promise<string>;
+      setUpdateManifestUrl: (url: string) => Promise<boolean | { ok: boolean }>;
       checkForUpdates: () => Promise<{
         ok: boolean;
         upToDate?: boolean;
@@ -227,6 +268,20 @@ declare global {
         error?: string;
       }>;
       installUpdate: () => Promise<{ ok: boolean; error?: string }>;
+      /** Прокси из настроек: пустая строка — прямое соединение. */
+      getProxyUrl: () => Promise<string>;
+      setProxyUrl: (url: string) => Promise<{ ok: boolean; error?: string }>;
+      testProxy: (
+        url: string
+      ) => Promise<{ ok: boolean; message?: string; error?: string }>;
+      /** Значок приложения: текущий, выбор своего и возврат стандартного. */
+      getAppIcon: () => Promise<AppIcon>;
+      pickAppIcon: () => Promise<
+        { ok: true; icon: AppIcon | null } | { ok: false; error: string }
+      >;
+      resetAppIcon: () => Promise<
+        { ok: true; icon: AppIcon } | { ok: false; error: string }
+      >;
       onUpdateAvailable: (
         callback: (info: { version: string }) => void
       ) => () => void;

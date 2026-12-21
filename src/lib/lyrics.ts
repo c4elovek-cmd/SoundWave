@@ -86,10 +86,13 @@ export function parseKaraokeModel(json: string): LrcLine[] {
     const words: LrcWord[] = [];
     for (const word of line.words) {
       if (!word?.text?.trim()) continue;
+      const startMs = Number(word.startMs);
+      const endMs = Number(word.endMs);
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue;
       words.push({
         text: word.text,
-        start: word.startMs / 1000,
-        end: word.endMs / 1000,
+        start: startMs / 1000,
+        end: endMs / 1000,
       });
     }
     if (words.length === 0) continue;
@@ -662,11 +665,15 @@ export function buildTimedLyricsDetailed(
     }
 
     // Точных совпадений мало — пробуем подобрать тайминги по смещению.
-    const aligned = alignByOffset(lines, lrcLines, ends, words);
+    // Карты создаём заново: после отклонённого alignLrc в них могли
+    // остаться частичные слова/концы, которые не должны попасть в результат.
+    const alignedEnds = new Map<number, number>();
+    const alignedWords = new Map<number, LrcWord[]>();
+    const aligned = alignByOffset(lines, lrcLines, alignedEnds, alignedWords);
 
     if (aligned.matches >= threshold(sung.length)) {
       return {
-        lines: fillTimings(lines, aligned.map, duration, ends, words),
+        lines: fillTimings(lines, aligned.map, duration, alignedEnds, alignedWords),
         quality: "aligned",
       };
     }

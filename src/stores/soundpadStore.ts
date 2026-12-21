@@ -38,10 +38,13 @@ interface SoundpadState {
   playingId: string | null;
   /** Прогресс играющего пада, 0–1. */
   progress: number;
+  /** Повторять играющий звук по кругу (как Loop в SoundPad). */
+  loop: boolean;
   add: (entry: SoundpadEntry) => void;
   remove: (id: string) => Promise<void>;
   rename: (id: string, name: string) => void;
   setVolume: (value: number) => void;
+  toggleLoop: () => void;
   /** Клик по поду: включить, либо остановить, если уже играет. */
   play: (id: string) => void;
   stop: () => void;
@@ -49,26 +52,28 @@ interface SoundpadState {
 
 const STORAGE_KEY = "sw-soundpad";
 
-function loadPersisted(): { entries: SoundpadEntry[]; volume: number } {
+function loadPersisted(): { entries: SoundpadEntry[]; volume: number; loop: boolean } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { entries: [], volume: 0.9 };
+    if (!raw) return { entries: [], volume: 0.9, loop: false };
     const parsed = JSON.parse(raw) as Partial<{
       entries: SoundpadEntry[];
       volume: number;
+      loop: boolean;
     }>;
     return {
       entries: Array.isArray(parsed.entries) ? parsed.entries : [],
       volume: typeof parsed.volume === "number" ? parsed.volume : 0.9,
+      loop: Boolean(parsed.loop),
     };
   } catch {
-    return { entries: [], volume: 0.9 };
+    return { entries: [], volume: 0.9, loop: false };
   }
 }
 
-function persist(entries: SoundpadEntry[], volume: number): void {
+function persist(entries: SoundpadEntry[], volume: number, loop: boolean): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ entries, volume }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ entries, volume, loop }));
   } catch {
     // Переполненное хранилище не должно ронять приложение.
   }
@@ -92,7 +97,7 @@ export const useSoundpadStore = create<SoundpadState>((set, get) => ({
 
   add: (entry) => {
     const entries = [entry, ...get().entries];
-    persist(entries, get().volume);
+    persist(entries, get().volume, get().loop);
     set({ entries });
     logAction("soundpad.add", {
       kind: entry.kind,
@@ -115,7 +120,7 @@ export const useSoundpadStore = create<SoundpadState>((set, get) => ({
     }
 
     const entries = get().entries.filter((item) => item.id !== id);
-    persist(entries, get().volume);
+    persist(entries, get().volume, get().loop);
     set({ entries });
     logAction("soundpad.remove", { name: entry.name });
   },
@@ -126,15 +131,24 @@ export const useSoundpadStore = create<SoundpadState>((set, get) => ({
     const entries = get().entries.map((item) =>
       item.id === id ? { ...item, name: trimmed } : item
     );
-    persist(entries, get().volume);
+    persist(entries, get().volume, get().loop);
     set({ entries });
   },
 
   setVolume: (value) => {
     const volume = Math.min(1, Math.max(0, value));
     if (audio) audio.volume = volume;
-    persist(get().entries, volume);
+    persist(get().entries, volume, get().loop);
     set({ volume });
+  },
+
+  toggleLoop: () => {
+    const loop = !get().loop;
+    // Повтор действует и на уже играющий звук.
+    if (audio) audio.loop = loop;
+    persist(get().entries, get().volume, loop);
+    set({ loop });
+    logAction("soundpad.loop", { enabled: loop });
   },
 
   play: (id) => {
@@ -148,14 +162,18 @@ export const useSoundpadStore = create<SoundpadState>((set, get) => ({
     if (!entry) return;
 
     const element = ensureAudio();
-    element.onended = () => set({ playingId: null, progress: 0 });
+    element.onended = () => {
+      if (get().playingId === id) set({ playingId: null, progress: 0 });
+    };
     element.ontimeupdate = () => {
+      if (get().playingId !== id) return;
       const total = element.duration;
       if (Number.isFinite(total) && total > 0) {
         set({ progress: element.currentTime / total });
       }
     };
     element.onerror = () => {
+      if (get().playingId !== id) return;
       set({ playingId: null, progress: 0 });
       showToast({
         kind: "error",
@@ -167,11 +185,14 @@ export const useSoundpadStore = create<SoundpadState>((set, get) => ({
 
     element.src = localFileUrl(entry.path);
     element.volume = state.volume;
+    element.loop = state.loop;
     element.currentTime = 0;
     set({ playingId: id, progress: 0 });
     logAction("soundpad.play", { name: entry.name, kind: entry.kind });
 
     void element.play().catch(() => {
+      // AbortError от предыдущего пада не должен сбрасывать новый.
+      if (get().playingId !== id) return;
       set({ playingId: null, progress: 0 });
       showToast({
         kind: "error",
@@ -195,4 +216,22 @@ export const useSoundpadStore = create<SoundpadState>((set, get) => ({
 /** Новый id пада: время + случайный хвост, без внешних зависимостей. */
 export function soundpadId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Подписка на глобальные хоткеи саундпада (Ctrl+Alt+1..9, бэкенд).
+ *
+ * Хоткей переключает звук: играет, если тот молчит, и останавливает,
+ * если он уже звучит — как повторный клик по паду. Работает при
+ * свёрнутом окне и в фокусе других приложений.
+ * Возвращает функцию отписки.
+ */
+export function subscribeSoundpadHotkeys(): () => void {
+  const off = window.electronAPI?.onSoundpadHotkey?.((index: number) => {
+    const state = useSoundpadStore.getState();
+    const entry = state.entries[index - 1];
+    if (entry) state.play(entry.id);
+  });
+
+  return () => off?.();
 }

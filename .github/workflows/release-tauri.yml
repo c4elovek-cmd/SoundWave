@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -43,8 +45,6 @@ jobs:
 
       - name: Сборка и упаковка
         run: npm run tauri:build
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Подпись обновления
         shell: pwsh
@@ -57,8 +57,10 @@ jobs:
 
       - name: Файл обновления latest.json
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $installer = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           $signature = (Get-Content "$($installer.FullName).sig" -Raw).Trim()
           $version = (Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
@@ -97,8 +99,10 @@ jobs:
 
       - name: Прикрепление файлов к релизу
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $assets = @(Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -File | ForEach-Object { $_.FullName })
           if (-not $assets) { throw "Артефакты не найдены" }
 

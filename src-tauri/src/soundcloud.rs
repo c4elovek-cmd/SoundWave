@@ -16,6 +16,37 @@ use serde_json::Value;
 
 pub const API_V2: &str = "https://api-v2.soundcloud.com";
 
+/// Разрешён ли URL как адрес внутреннего API SoundCloud.
+///
+/// Cookie и OAuth-токен прикрепляются только к запросам на эти хосты:
+/// абсолютный URL с чужого домена (в том числе из `next_href`) отклоняется.
+pub fn validate_api_url(url: &reqwest::Url) -> Result<(), String> {
+    let host = url.host_str().unwrap_or("");
+    let allowed_host = matches!(host, "api-v2.soundcloud.com" | "api.soundcloud.com");
+    if url.scheme() != "https"
+        || !allowed_host
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return Err("Недопустимый адрес SoundCloud API".to_string());
+    }
+    Ok(())
+}
+
+/// Проверяет путь до запроса к API: относительный (`/...`) или
+/// абсолютный https-URL разрешённого хоста.
+pub fn validate_api_path(path: &str) -> Result<(), String> {
+    if path.contains("://") {
+        let url = reqwest::Url::parse(path).map_err(|e| e.to_string())?;
+        return validate_api_url(&url);
+    }
+    if !path.starts_with('/') || path.starts_with("//") {
+        return Err("Недопустимый путь SoundCloud API".to_string());
+    }
+    Ok(())
+}
+
 /// SoundCloud отдаёт 401 на запросы без «нормального» User-Agent.
 pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
@@ -66,7 +97,7 @@ const THROTTLE_MS: u64 = 220;
 
 impl SoundCloud {
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
+        let client = crate::net::builder()
             .user_agent(BROWSER_UA)
             .timeout(Duration::from_secs(20))
             .build()
@@ -255,6 +286,7 @@ impl SoundCloud {
         params: &[(String, String)],
     ) -> Result<Value, String> {
         let client_id = self.client_id().await?;
+        validate_api_path(path)?;
         let mut url = if path.starts_with("http") {
             reqwest::Url::parse(path).map_err(|e| e.to_string())?
         } else {

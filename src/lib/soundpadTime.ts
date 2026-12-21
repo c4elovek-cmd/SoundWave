@@ -15,11 +15,13 @@ export function parseSoundpadTime(text: string): number | null {
 
 /** Секунды → «1:23.4» (десятые только если есть). */
 export function formatSoundpadTime(seconds: number): string {
-  const clamped = Math.max(0, seconds);
-  const minutes = Math.floor(clamped / 60);
-  const rest = Math.round((clamped - minutes * 60) * 10) / 10;
-  const whole = Math.floor(rest);
-  const tenth = Math.round((rest - whole) * 10);
+  const clamped = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  // Округляем сразу до десятых, чтобы 59.96 не превратилось в «0:60».
+  const totalTenths = Math.round(clamped * 10);
+  const minutes = Math.floor(totalTenths / 600);
+  const restTenths = totalTenths % 600;
+  const whole = Math.floor(restTenths / 10);
+  const tenth = restTenths % 10;
   const base = `${minutes}:${String(whole).padStart(2, "0")}`;
   return tenth > 0 ? `${base}.${tenth}` : base;
 }

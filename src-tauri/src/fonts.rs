@@ -75,6 +75,40 @@ pub fn fonts_dir() -> PathBuf {
     crate::config::data_dir().join("fonts")
 }
 
+/// Безопасный путь к сохранённому шрифту: только имя файла с разрешённым
+/// расширением и только внутри папки шрифтов (без `..`, разделителей и
+/// выхода через ссылки).
+fn stored_font_path(file: &str) -> Option<PathBuf> {
+    let name = file.trim();
+    if name.is_empty()
+        || name.contains(['/', '\\', ':', '\0'])
+        || name.contains("..")
+    {
+        return None;
+    }
+
+    let path = std::path::Path::new(name);
+    let mut components = path.components();
+    let Some(std::path::Component::Normal(part)) = components.next() else {
+        return None;
+    };
+    if components.next().is_some() || part != std::ffi::OsStr::new(name) {
+        return None;
+    }
+
+    let ext = path.extension()?.to_str()?.to_lowercase();
+    if !FONT_EXTENSIONS.contains(&ext.as_str()) {
+        return None;
+    }
+
+    let dir = fonts_dir();
+    let canonical_dir = dir.canonicalize().ok()?;
+    let canonical_file = dir.join(name).canonicalize().ok()?;
+    canonical_file
+        .starts_with(&canonical_dir)
+        .then_some(canonical_file)
+}
+
 /// Список сохранённых шрифтов — из настроек.
 pub fn list_stored_fonts() -> Vec<StoredFont> {
     let config = crate::config::load();
@@ -105,7 +139,8 @@ pub fn font_entry(font: &StoredFont) -> Option<Value> {
         .to_lowercase();
 
     let mime = font_mime(&ext);
-    let data = fs::read(fonts_dir().join(&font.file)).ok()?;
+    let path = stored_font_path(&font.file)?;
+    let data = fs::read(path).ok()?;
     let data_url = format!("data:{mime};base64,{}", base64_encode(&data));
 
     Some(json!({
@@ -182,7 +217,9 @@ pub fn remove_font(family: &str) -> bool {
     }
 
     for font in doomed {
-        let _ = fs::remove_file(fonts_dir().join(&font.file));
+        if let Some(path) = stored_font_path(&font.file) {
+            let _ = fs::remove_file(path);
+        }
     }
 
     let rest: Vec<StoredFont> = fonts

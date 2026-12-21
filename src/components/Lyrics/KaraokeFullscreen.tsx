@@ -292,7 +292,7 @@ export default function KaraokeFullscreen() {
             {currentTrack && (
               <button
                 className="karaoke-fs-retry"
-                onClick={() => void load(currentTrack)}
+                onClick={() => void load(currentTrack, { refresh: true })}
               >
                 Попробовать снова
               </button>

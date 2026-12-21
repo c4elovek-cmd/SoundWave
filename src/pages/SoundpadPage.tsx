@@ -8,16 +8,20 @@
 
 import { useEffect, useState } from "react";
 import {
+  ArrowClockwise,
   Apps,
   FolderOpen,
   MusicNotes,
   PencilSimple,
   Play,
+  Plus,
   Scissors,
   SpeakerHigh,
   Stop,
   Trash,
 } from "../lib/icons";
+import { importSoundpadFiles } from "../lib/soundpadImport";
+import { subscribeSoundpadHotkeys } from "../stores/soundpadStore";
 import {
   SoundpadEntry,
   useSoundpadStore,
@@ -155,9 +159,14 @@ export default function SoundpadPage() {
   const entries = useSoundpadStore((s) => s.entries);
   const playingId = useSoundpadStore((s) => s.playingId);
   const volume = useSoundpadStore((s) => s.volume);
+  const loop = useSoundpadStore((s) => s.loop);
   const setVolume = useSoundpadStore((s) => s.setVolume);
+  const toggleLoop = useSoundpadStore((s) => s.toggleLoop);
   const play = useSoundpadStore((s) => s.play);
   const stop = useSoundpadStore((s) => s.stop);
+
+  // Глобальные хоткеи работают всегда, подписка живёт, пока приложение открыто.
+  useEffect(() => subscribeSoundpadHotkeys(), []);
 
   // Цифры 1–9 запускают первые девять падов, пока страница открыта.
   useEffect(() => {
@@ -188,6 +197,7 @@ export default function SoundpadPage() {
           {entries.length > 0
             ? ` · ${entries.length} ${entries.length === 1 ? "пад" : "падов"}${fragments > 0 ? ` · ${fragments} фрагментов` : ""}`
             : ""}
+          {` · клавиши 1–9 здесь, Ctrl+Alt+1..9 из любого приложения (настройка «Плеер»)`}
         </div>
       </div>
 
@@ -209,7 +219,21 @@ export default function SoundpadPage() {
             title={`Громкость саундпада: ${Math.round(volume * 100)}%`}
           />
         </div>
+        <button
+          className={`sp-btn secondary ${loop ? "sp-loop-on" : ""}`}
+          onClick={toggleLoop}
+          title="Повторять звук по кругу, пока не остановишь (Loop)"
+        >
+          <ArrowClockwise size={15} /> {loop ? "Повтор вкл" : "Повтор"}
+        </button>
         <div className="soundpad-toolbar-spacer" />
+        <button
+          className="sp-btn secondary"
+          onClick={() => void importSoundpadFiles()}
+          title="Добавить аудиофайлы с диска в саундпад"
+        >
+          <Plus size={15} /> Импорт файлов
+        </button>
         <button
           className="sp-btn secondary"
           onClick={() => void window.electronAPI?.openPath?.("soundpad")}

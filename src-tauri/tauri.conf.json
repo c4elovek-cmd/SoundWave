@@ -23,7 +23,8 @@
         "decorations": false,
         "transparent": false,
         "shadow": false,
-        "theme": "Dark"
+        "theme": "Dark",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
       }
     ],
     "security": {
@@ -59,7 +60,8 @@
     ],
     "windows": {
       "nsis": {
-        "installMode": "currentUser",
+        "installMode": "both",
+        "languages": ["Russian", "English"],
         "displayLanguageSelector": false
       }
     },

@@ -346,6 +346,29 @@
   gap: 8px;
 }
 
+/* Предпросмотр значка приложения: тот же размер, что и в трее, но крупнее —
+   по картинке 24 px не понять, что выбрал. */
+.settings-icon-preview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  overflow: hidden;
+}
+
+.settings-icon-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: -webkit-optimize-contrast;
+}
+
 /* Кнопки */
 
 .settings-button {

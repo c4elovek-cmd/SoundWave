@@ -178,6 +178,48 @@
   color: inherit;
 }
 
+/* --- Режим «по словам»: вспышка при загорании слова ---
+   Слово включается скачком, поэтому мигание акцента + короткий подскок
+   делают момент включения заметным. Отыгрывается один раз на границе
+   слова (класс ставит paintKaraokeWords), не на каждый кадр. */
+.karaoke-word.karaoke-word-flash {
+  animation: karaoke-word-flash 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes karaoke-word-flash {
+  0% {
+    filter: brightness(1) drop-shadow(0 0 0 transparent);
+    transform: translateY(0) scale(1);
+  }
+  22% {
+    filter: brightness(1.55) drop-shadow(0 0 14px var(--accent-subtle));
+    transform: translateY(-0.06em) scale(1.045);
+  }
+  100% {
+    filter: brightness(1) drop-shadow(0 0 0 transparent);
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* --- Режим «по слогам»: допетый слог подпрыгивает ---
+   Живёт на .karaoke-syllable-singing, который включён, пока слог поётся
+   (заливка между 0 и 1). Подъём + лёгкое усиление цвета, у допетых и
+   непетых слогов всё спокойно. */
+.karaoke-syllable.karaoke-syllable-singing {
+  display: inline-block;
+  transform: translateY(-0.045em) scale(1.035);
+  filter: brightness(1.22);
+  transition:
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Безопасность переполнения: inline-block у поющего слога не должен
+   ломать перенос строк в остальных режимах. */
+.karaoke-syllable {
+  transition: none;
+}
+
 @keyframes lyrics-line-in {
   from {
     opacity: 0.4;
@@ -374,6 +416,9 @@
 }
 
 .lyrics-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   margin-top: 4px;
   padding: 7px 14px;
   border: 1px solid var(--border);
@@ -387,9 +432,59 @@
   transition: background var(--transition-fast), border-color var(--transition-fast);
 }
 
+/* Пока идёт повторный поиск, кнопка гаснет и предупреждает курсором. */
+.lyrics-retry:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
 .lyrics-retry:hover {
   border-color: var(--accent);
   background: var(--accent-subtle);
+}
+
+/* Ручная привязка текста: поле ссылки под сообщением «не найдено». */
+.lyrics-link {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 320px;
+  margin-top: 4px;
+}
+
+.lyrics-link-input {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--surface-2, transparent);
+  color: var(--text-primary);
+  font-family: var(--font-family);
+  font-size: 12px;
+}
+
+.lyrics-link-input::placeholder {
+  color: var(--text-disabled);
+}
+
+.lyrics-link-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.lyrics-link .lyrics-retry {
+  margin-top: 0;
+}
+
+.lyrics-link-error {
+  flex: 1 1 100%;
+  color: var(--danger, #e5484d);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .lyrics-source {

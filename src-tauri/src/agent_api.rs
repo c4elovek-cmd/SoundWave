@@ -298,6 +298,18 @@ async fn get_state(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&headers, &state)?;
+
+    // Состояние собирает интерфейс: пока окно ещё грузится (восстановление
+    // очереди, вход в аккаунт), запрос повиснет. Отдаём честный отказ сразу.
+    let ready = state.app.get_webview_window("main").is_some();
+    if !ready {
+        return Err(ApiError::new(
+            503,
+            "loading",
+            "Интерфейс ещё загружается — повторите запрос",
+        ));
+    }
+
     Ok(Json(ask_renderer(&state, "state", json!({})).await?))
 }
 
@@ -795,7 +807,11 @@ pub async fn start(
     let mut last_error = String::from("не удалось занять порт");
 
     for offset in 0..PORT_ATTEMPTS {
-        let candidate = port + offset;
+        // Не даём u16 переполниться при порте 65535 и занятых соседних.
+        let Some(candidate) = port.checked_add(offset) else {
+            last_error = "порт вне диапазона".to_string();
+            break;
+        };
         let address = format!("{HOST}:{candidate}");
 
         let listener = match tokio::net::TcpListener::bind(&address).await {
@@ -887,6 +903,7 @@ pub fn resolve_response(api: &AgentApi, response: &Value) {
     let status = match code.as_str() {
         "bad_request" => 400,
         "not_found" => 404,
+        "loading" => 503,
         _ => 500,
     };
 

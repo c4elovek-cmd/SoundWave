@@ -7,6 +7,7 @@ import {
   Copy,
   FolderOpen,
   Gear,
+  Globe,
   Heart,
   Microphone,
   PaintBrush,
@@ -34,7 +35,14 @@ import { showToast } from "../../stores/toastStore";
 import ThemeEditor from "../ThemeEditor/ThemeEditor";
 import "./SettingsModal.css";
 
-type TabId = "appearance" | "lyrics" | "player" | "discord" | "api" | "about";
+type TabId =
+  | "appearance"
+  | "lyrics"
+  | "player"
+  | "discord"
+  | "network"
+  | "api"
+  | "about";
 
 const STYLES: {
   id: UiStyle;
@@ -55,6 +63,7 @@ const TABS: { id: TabId; label: string; icon: typeof Gear }[] = [
   { id: "lyrics", label: "Текст и караоке", icon: TextAa },
   { id: "player", label: "Плеер", icon: SpeakerHigh },
   { id: "discord", label: "Discord", icon: Microphone },
+  { id: "network", label: "Сеть", icon: Globe },
   { id: "api", label: "API для агентов", icon: Sliders },
   { id: "about", label: "О программе", icon: Gear },
 ];
@@ -203,7 +212,20 @@ export default function SettingsModal() {
   } | null>(null);
   const [appVersion, setAppVersion] = useState("");
   const [updateChannel, setUpdateChannel] = useState("stable");
+  const [soundpadHotkeys, setSoundpadHotkeys] = useState(false);
+  const [updateManifestUrl, setUpdateManifestUrl] = useState("");
+  const [updateManifestDraft, setUpdateManifestDraft] = useState("");
   const [portDraft, setPortDraft] = useState(String(settings.agentApiPort));
+
+  // Прокси живёт в конфиге бэкенда: интерфейс только показывает и меняет.
+  const [proxyDraft, setProxyDraft] = useState("");
+  const [proxyState, setProxyState] = useState<{
+    kind: "idle" | "testing" | "ok" | "error";
+    message?: string;
+  }>({ kind: "idle" });
+
+  // Значок приложения — тоже в конфиге бэкенда: файл в папке данных.
+  const [appIcon, setAppIcon] = useState<AppIcon | null>(null);
 
   // Автообновление: состояние проверки и скачивания.
   const [updateState, setUpdateState] = useState<
@@ -283,6 +305,20 @@ export default function SettingsModal() {
     void window.electronAPI?.getUpdateChannel?.().then((channel) => {
       if (channel) setUpdateChannel(channel);
     });
+    void window.electronAPI?.getUpdateManifestUrl?.().then((url) => {
+      const v = typeof url === "string" ? url : "";
+      setUpdateManifestUrl(v);
+      setUpdateManifestDraft(v);
+    });
+    void window.electronAPI?.getSoundpadHotkeys?.().then((value) => {
+      if (typeof value === "boolean") setSoundpadHotkeys(value);
+    });
+    });
+    void window.electronAPI?.getProxyUrl?.().then((url) => {
+      if (typeof url === "string") setProxyDraft(url);
+    });
+    void window.electronAPI?.getAppIcon?.().then((icon) => {
+      if (icon) setAppIcon(icon);
     });
   }, []);
 
@@ -294,6 +330,77 @@ export default function SettingsModal() {
     } catch {
       // Буфер обмена недоступен — не критично.
     }
+  };
+
+  /** Значок приложения: выбрать свой файл. */
+  const pickIcon = async () => {
+    const result = await window.electronAPI?.pickAppIcon?.();
+    if (!result) return;
+
+    if (!result.ok) {
+      showToast({ title: "Не удалось поставить значок", message: result.error, kind: "error" });
+      return;
+    }
+
+    // Диалог закрыли без выбора файла — ничего не меняем.
+    if (!result.icon) return;
+
+    setAppIcon(result.icon);
+    showToast({ title: "Значок обновлён", kind: "success" });
+  };
+
+  /** Вернуть стандартный значок SoundWave. */
+  const resetIcon = async () => {
+    const result = await window.electronAPI?.resetAppIcon?.();
+    if (!result) return;
+
+    if (!result.ok) {
+      showToast({ title: "Не удалось вернуть значок", message: result.error, kind: "error" });
+      return;
+    }
+
+    setAppIcon(result.icon);
+    showToast({ title: "Значок — стандартный", kind: "info" });
+  };
+
+  /** Проверить прокси до сохранения: так видно ошибку в адресе сразу. */
+  const testProxy = async () => {
+    const draft = proxyDraft.trim();
+    setProxyState({ kind: "testing" });
+
+    const result = await window.electronAPI?.testProxy?.(draft);
+    if (!result) {
+      setProxyState({ kind: "error", message: "Проверка не поддерживается" });
+      return;
+    }
+
+    setProxyState(
+      result.ok
+        ? { kind: "ok", message: result.message ?? "Соединение есть" }
+        : { kind: "error", message: result.error ?? "Соединения нет" }
+    );
+  };
+
+  /** Сохранить адрес. Сеть применится после перезапуска приложения. */
+  const saveProxy = async () => {
+    const draft = proxyDraft.trim();
+    const result = await window.electronAPI?.setProxyUrl?.(draft);
+
+    if (!result?.ok) {
+      setProxyState({
+        kind: "error",
+        message: result?.error ?? "Не удалось сохранить адрес",
+      });
+      return;
+    }
+
+    setProxyDraft(draft);
+    setProxyState({
+      kind: "ok",
+      message: draft
+        ? "Сохранено. Прокси включится после перезапуска приложения."
+        : "Сохранено. Соединение прямое после перезапуска приложения.",
+    });
   };
 
   const importFont = async () => {
@@ -484,6 +591,38 @@ export default function SettingsModal() {
                   onChange={(value) => setSetting("sidebarCollapsed", value)}
                   label="Сайдбар свёрнут"
                 />
+              </Row>
+            </div>
+
+            <div className="settings-section">
+              <h3>Значок приложения</h3>
+
+              <Row
+                label="Значок окна и трея"
+                hint="PNG или ICO, лучше квадратный от 256 px. Значок ярлыка и меню «Пуск» Windows берёт из файла программы — он не меняется"
+              >
+                <div className="settings-inline">
+                  <span className="settings-icon-preview">
+                    {appIcon?.preview ? (
+                      <img src={appIcon.preview} alt="" />
+                    ) : (
+                      <Gear size={20} />
+                    )}
+                  </span>
+                  <button
+                    className="settings-button small"
+                    onClick={() => void pickIcon()}
+                  >
+                    Выбрать…
+                  </button>
+                  <button
+                    className="settings-button small"
+                    onClick={() => void resetIcon()}
+                    disabled={!appIcon?.custom}
+                  >
+                    Стандартный
+                  </button>
+                </div>
               </Row>
             </div>
           </>
@@ -699,6 +838,74 @@ export default function SettingsModal() {
               />
             </Row>
 
+            <Row
+              label="Стабилизировать громкость"
+              hint="Треки, намастеренные громче обычного (перезаливы, «бассбуст»), играют тише — на уровне остальной музыки. Уровень измеряется по звуку при воспроизведении; тихие треки не усиливаются"
+            >
+              <Switch
+                checked={settings.normalizeVolume}
+                onChange={(value) => setSetting("normalizeVolume", value)}
+                label="Стабилизировать громкость"
+                {...middleReset("Стабилизировать громкость", "normalizeVolume")}
+              />
+            </Row>
+
+            <Row
+              label="Плавный переход между треками"
+              hint="Начало трека плавно набирает громкость, конец — затихает. При ручном переключении предыдущий трек тоже мягко затихает"
+            >
+              <Switch
+                checked={settings.fadeEnabled}
+                onChange={(value) => setSetting("fadeEnabled", value)}
+                label="Плавный переход между треками"
+              />
+            </Row>
+
+            {settings.fadeEnabled && (
+              <>
+                <Row label={`Нарастание в начале — ${(settings.fadeInMs / 1000).toLocaleString("ru-RU")} с`}>
+                  <input
+                    type="range"
+                    className="settings-range"
+                    min={0}
+                    max={5000}
+                    step={100}
+                    value={settings.fadeInMs}
+                    aria-label="Длительность нарастания громкости в начале трека"
+                    aria-valuetext={`${(settings.fadeInMs / 1000).toLocaleString("ru-RU")} с`}
+                    onChange={(e) => setSetting("fadeInMs", Number(e.target.value))}
+                    {...middleReset("Нарастание громкости", "fadeInMs")}
+                  />
+                </Row>
+                <Row label={`Затухание в конце — ${(settings.fadeOutMs / 1000).toLocaleString("ru-RU")} с`}>
+                  <input
+                    type="range"
+                    className="settings-range"
+                    min={0}
+                    max={5000}
+                    step={100}
+                    value={settings.fadeOutMs}
+                    aria-label="Длительность затухания громкости в конце трека"
+                    aria-valuetext={`${(settings.fadeOutMs / 1000).toLocaleString("ru-RU")} с`}
+                    onChange={(e) => setSetting("fadeOutMs", Number(e.target.value))}
+                    {...middleReset("Затухание громкости", "fadeOutMs")}
+                  />
+                </Row>
+              </>
+            )}
+
+            <Row
+              label="Продолжать с места остановки"
+              hint="После запуска приложение само включает последний трек с того момента, где музыка играла в прошлый раз. Если играла «Моя волна» — она соберётся заново"
+            >
+              <Switch
+                checked={settings.resumeOnStart}
+                onChange={(value) => setSetting("resumeOnStart", value)}
+                label="Продолжать с места остановки"
+                {...middleReset("Продолжать с места остановки", "resumeOnStart")}
+              />
+            </Row>
+
             <Row label="Перемешивать при запуске">
               <Switch
                 checked={settings.shuffleOnStart}
@@ -726,6 +933,20 @@ export default function SettingsModal() {
             </Row>
 
             <Row
+              label="Глобальные хоткеи саундпада"
+              hint="Ctrl+Alt+1..9 играют первые девять звуков даже из игры — окно может быть свёрнуто. Повторное нажатие останавливает звук"
+            >
+              <Switch
+                checked={soundpadHotkeys}
+                onChange={(value) => {
+                  setSoundpadHotkeys(value);
+                  void window.electronAPI?.setSoundpadHotkeys?.(value);
+                }}
+                label="Глобальные хоткеи саундпада"
+              />
+            </Row>
+
+            <Row
               label="Не ставить DRM-треки в очередь"
               hint="Защищённые треки не попадают в «Мою волну» и очередь. Включить такой трек можно только вручную"
             >
@@ -736,6 +957,36 @@ export default function SettingsModal() {
                 {...middleReset("Не ставить DRM-треки в очередь", "excludeDrmTracks")}
               />
             </Row>
+
+            <Row
+              label="Приглушать музыку при чужом звуке"
+              hint="Когда другое приложение играет звук (звонок, видео, игра), громкость музыки опускается, а после тишины возвращается"
+            >
+              <Switch
+                checked={settings.duckVolumeEnabled}
+                onChange={(value) => setSetting("duckVolumeEnabled", value)}
+                label="Приглушать музыку при чужом звуке"
+                {...middleReset("Приглушение при чужом звуке", "duckVolumeEnabled")}
+              />
+            </Row>
+
+            {settings.duckVolumeEnabled && (
+              <Row
+                label={`Уровень приглушения — ${Math.round(settings.duckVolumeLevel * 100)}%`}
+                hint="Какой долей обычной громкости играть, пока звучит другое приложение. 20% — музыка тихо фоном, 100% — без приглушения"
+              >
+                <input
+                  type="range"
+                  className="settings-range"
+                  min={0.05}
+                  max={1}
+                  step={0.05}
+                  value={settings.duckVolumeLevel}
+                  onChange={(e) => setSetting("duckVolumeLevel", Number(e.target.value))}
+                  {...middleReset("Уровень приглушения", "duckVolumeLevel")}
+                />
+              </Row>
+            )}
           </div>
 
           <div className="settings-section">
@@ -933,6 +1184,74 @@ export default function SettingsModal() {
           </>
         );
 
+      case "network":
+        return (
+          <div className="settings-section">
+            <h3>Прокси</h3>
+
+            <Row
+              label="Адрес прокси"
+              hint="socks5://логин:пароль@хост:порт или http://хост:порт. Пустое поле — прямое соединение"
+            >
+              <div className="settings-inline">
+                <input
+                  className="settings-input"
+                  value={proxyDraft}
+                  placeholder="socks5://127.0.0.1:1080"
+                  spellCheck={false}
+                  onChange={(e) => {
+                    setProxyDraft(e.target.value);
+                    setProxyState({ kind: "idle" });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void saveProxy();
+                  }}
+                />
+                <button
+                  className="settings-button small"
+                  onClick={() => void testProxy()}
+                  disabled={proxyState.kind === "testing"}
+                >
+                  {proxyState.kind === "testing" ? "Проверяю…" : "Проверить"}
+                </button>
+                <button
+                  className="settings-button small"
+                  onClick={() => void saveProxy()}
+                >
+                  Сохранить
+                </button>
+              </div>
+            </Row>
+
+            {proxyState.message && (
+              <p className="settings-note">
+                {proxyState.kind === "error" ? "Ошибка: " : ""}
+                {proxyState.message}
+              </p>
+            )}
+
+            <p className="settings-note">
+              Через прокси пойдут SoundCloud, поиск текстов, обложки, скачивание
+              треков и проверка обновлений. Настройка хранится в конфиге
+              приложения и вступает в силу после перезапуска: клиенты собираются
+              при старте. Для SOCKS с удалённым разрешением имён используйте
+              socks5h://.
+            </p>
+
+            <div className="settings-inline">
+              <button
+                className="settings-button small"
+                onClick={() => {
+                  setProxyDraft("");
+                  setProxyState({ kind: "idle" });
+                }}
+              >
+                Очистить поле
+              </button>
+            </div>
+          </div>
+        );
+
       case "api":
         return (
           <div className="settings-section">
@@ -1063,6 +1382,53 @@ export default function SettingsModal() {
             </Row>
 
             <Row
+              label="Обновление до коммита"
+              hint="URL манифеста latest.json для сборки из коммита (Tauri updater). Пусто — использовать релизы выбранного канала."
+            >
+              <div style={{ display: "flex", gap: 8, width: "100%", alignItems: "center" }}>
+                <input
+                  className="settings-input"
+                  style={{ flex: 1, minWidth: 0 }}
+                  type="text"
+                  value={updateManifestDraft}
+                  onChange={(e) => setUpdateManifestDraft(e.target.value)}
+                  placeholder="https://.../latest.json"
+                />
+                <button
+                  className="settings-button"
+                  type="button"
+                  onClick={async () => {
+                    const url = updateManifestDraft.trim();
+                    try {
+                      await window.electronAPI?.setUpdateManifestUrl?.(url);
+                      setUpdateManifestUrl(url);
+                      setUpdateManifestDraft(url);
+                    } catch (e) {
+                      console.error("Failed to set update manifest URL", e);
+                    }
+                  }}
+                >
+                  Применить
+                </button>
+                <button
+                  className="settings-button"
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await window.electronAPI?.setUpdateManifestUrl?.("");
+                      setUpdateManifestUrl("");
+                      setUpdateManifestDraft("");
+                    } catch (e) {
+                      console.error("Failed to clear update manifest URL", e);
+                    }
+                  }}
+                >
+                  Сброс
+                </button>
+              </div>
+            </Row>
+
+<Row
               label="Обновления"
               hint="Проверяет GitHub и ставит свежую версию"
             >

@@ -183,6 +183,16 @@ export function createTauriBridge(): Window["electronAPI"] {
         description: description ?? "",
         duration: duration ?? 0,
       }),
+    getLyricsFromUrl: (url: string, title: string) =>
+      invoke<{
+        found: boolean;
+        title?: string;
+        artist?: string;
+        url?: string;
+        lyrics?: string;
+        error?: string;
+        tempoModified?: boolean;
+      }>("get_lyrics_from_url", { url, title }),
     getSyncedLyrics: (title: string, artist: string, duration: number) =>
       invoke<{
         found: boolean;
@@ -194,6 +204,7 @@ export function createTauriBridge(): Window["electronAPI"] {
         error?: string;
         source?: string;
       }>("get_synced_lyrics", { title, artist, duration }),
+    clearLyricsCache: () => invoke<boolean>("clear_lyrics_cache"),
     openExternal: (url: string) => invoke<boolean>("open_external", { url }),
 
     // --- Автообновление ---
@@ -202,6 +213,9 @@ export function createTauriBridge(): Window["electronAPI"] {
       invoke<{ ok: boolean; channel?: string }>("set_update_channel", { channel }),
     // Текущий канал обновлений
     getUpdateChannel: () => invoke<string>("get_update_channel"),
+    getUpdateManifestUrl: () => invoke<string>("get_update_manifest_url"),
+    setUpdateManifestUrl: (url: string) =>
+      invoke<{ ok: boolean }>("set_update_manifest_url", { url }),
     checkForUpdates: () =>
       invoke<{
         ok: boolean;
@@ -213,7 +227,20 @@ export function createTauriBridge(): Window["electronAPI"] {
       }>("check_for_updates"),
     installUpdate: () =>
       invoke<{ ok: boolean; error?: string }>("install_update"),
-    onUpdateAvailable: (callback: (info: { version: string }) => void) =>
+
+    // --- Сеть и прокси ---
+    // Адрес хранится в конфиге бэкенда, а не в настройках интерфейса:
+    // клиенты собираются на стороне Rust.
+    getProxyUrl: () => invoke<string>("get_proxy_url"),    setProxyUrl: (url: string) =>
+      invoke<boolean>("set_proxy_url", { url }).then(
+        (ok) => ({ ok }),
+        (error: unknown) => ({ ok: false, error: String(error) })
+      ),
+    testProxy: (url: string) =>
+      invoke<string>("test_proxy", { url }).then(
+        (message) => ({ ok: true, message }),
+        (error: unknown) => ({ ok: false, error: String(error) })
+      ),    onUpdateAvailable: (callback: (info: { version: string }) => void) =>
       subscribe<{ version: string }>("update-available", callback),
     onUpdateDownloaded: (callback: (info: { version: string }) => void) =>
       subscribe<{ version: string }>("update-downloaded", callback),
@@ -390,6 +417,25 @@ export function createTauriBridge(): Window["electronAPI"] {
     /** Саундпад: удалить сохранённый файл. */
     soundpadDelete: (path: string) =>
       invoke<{ ok: boolean; error?: string }>("soundpad_delete", { path }),
+    /** Саундпад: диалог выбора файлов с диска → готовые записи. */
+    soundpadImportDialog: () =>
+      invoke<
+        { name: string; path: string; duration: number }[]
+      >("soundpad_import_dialog"),
+    /** Саундпад: импорт конкретного файла (без диалога). */
+    soundpadImport: (source: string, title: string, artist: string) =>
+      invoke<{ ok: boolean; path?: string; duration?: number; error?: string }>(
+        "soundpad_import",
+        { source, title, artist }
+      ),
+    /** Саундпад: нажат глобальный хоткей N (1..9). */
+    onSoundpadHotkey: (callback: (index: number) => void) =>
+      subscribe<number>("soundpad-hotkey", callback),
+    /** Саундпад: включить/выключить глобальные хоткеи Ctrl+Alt+1..9. */
+    setSoundpadHotkeys: (enabled: boolean) =>
+      invoke<boolean>("set_soundpad_hotkeys", { enabled }),
+    /** Саундпад: включены ли глобальные хоткеи. */
+    getSoundpadHotkeys: () => invoke<boolean>("get_soundpad_hotkeys"),
     openPath: (target: string) =>
       invoke<{ ok: boolean; error?: string }>("open_path", { path: target }),
     onDownloadProgress: (
@@ -408,6 +454,26 @@ export function createTauriBridge(): Window["electronAPI"] {
         path?: string;
         error?: string;
       }>("download-progress", callback),
+    /** Чужой звук активен (играет другое приложение) — для приглушения. */
+    onOtherAudioActive: (callback: (active: boolean) => void) =>
+      subscribe<boolean>("other-audio-active", callback),
+
+    // --- Значок приложения ---
+    // Файл лежит в папке данных приложения, а не в настройках интерфейса:
+    // значок применяют окно и трей на стороне Rust.
+    getAppIcon: () => invoke<AppIcon>("get_app_icon"),
+    /** Диалог выбора. null — пользователь закрыл его без выбора файла. */
+    pickAppIcon: () =>
+      invoke<AppIcon | null>("pick_app_icon").then(
+        (icon) => ({ ok: true as const, icon }),
+        (error: unknown) => ({ ok: false as const, error: String(error) })
+      ),
+    /** Вернуть стандартный значок SoundWave. */
+    resetAppIcon: () =>
+      invoke<AppIcon>("reset_app_icon").then(
+        (icon) => ({ ok: true as const, icon }),
+        (error: unknown) => ({ ok: false as const, error: String(error) })
+      ),
 
     windowToggleMaximize: () => invoke<boolean>("window_toggle_maximize"),
     windowIsMaximized: () => invoke<boolean>("window_is_maximized"),

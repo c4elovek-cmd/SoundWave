@@ -6,8 +6,11 @@
 
 import { usePlayerStore } from "../stores/playerStore";
 import { useAppStore, View } from "../stores/appStore";
+import { useWaveStore } from "../stores/waveStore";
 import { scApi, getArtwork } from "./soundcloud-api";
 import { calibrateLrcDuration, parseLrc } from "./lyrics";
+import { requestLyrics, requestSyncedLyrics } from "./lyricsLookup";
+import type { LyricsLookupResult } from "./lyricsLookup";
 import { logAction } from "./actionLog";
 import { SCPlaylist, SCTrack, SCUser } from "../types/soundcloud";
 import { errorText } from "./errorText";
@@ -121,8 +124,21 @@ function stateSnapshot() {
     repeat: player.repeat,
     queue: { index: player.queueIndex, length: player.queue.length },
     panels: { queue: app.queueVisible, lyrics: app.lyricsVisible },
+    wave: waveSnapshot(),
     error: player.error,
     serverTime: new Date().toISOString(),
+  };
+}
+
+/** Краткая сводка «Моей волны»: что видит агент через API. */
+function waveSnapshot() {
+  const wave = useWaveStore.getState();
+  return {
+    active: wave.active,
+    loading: wave.loading,
+    mode: wave.mode,
+    played: wave.played.length,
+    error: wave.error,
   };
 }
 
@@ -262,9 +278,15 @@ async function handleRequest(request: AgentRequest): Promise<unknown> {
           player.setRepeat(mode as "off" | "all" | "one");
           break;
         }
+        case "wave.start":
+          await useWaveStore.getState().start();
+          break;
+        case "wave.stop":
+          useWaveStore.getState().stop();
+          break;
         default:
           fail(
-            "action: play, pause, toggle, next, prev, seek, volume, mute, unmute, shuffle, repeat"
+            "action: play, pause, toggle, next, prev, seek, volume, mute, unmute, shuffle, repeat, wave.start, wave.stop"
           );
       }
 
@@ -355,70 +377,24 @@ async function handleRequest(request: AgentRequest): Promise<unknown> {
 
       if (!track) fail("Сейчас ничего не играет — передайте trackId");
 
-      const title = track.title;
-      const artist = track.user?.username ?? "";
       const wantSynced = payload.synced !== false;
 
-      const [lyricsResult, syncedResult] = await Promise.allSettled([
-        window.electronAPI.getLyrics(title, artist, track.description ?? "", track.duration ?? 0),
-        wantSynced
-          ? window.electronAPI.getSyncedLyrics(title, artist, track.duration ?? 0)
-          : Promise.resolve(null),
-      ]);
+      // Поиск текста общий с панелью (см. lyricsLookup): при промахе он
+      // пробует другой перезалив той же песни. Поэтому API находит то же,
+      // что видит пользователь, и не расходится с панелью.
+      const lyrics: LyricsLookupResult = await requestLyrics(track).catch(
+        (error: unknown) => ({
+          found: false,
+          error: error instanceof Error ? error.message : "Ошибка Genius",
+        })
+      );
 
-      // Караоке искали по сырому названию трека. Если не нашлось, но текст
-      // уже есть — пробуем ещё раз по каноническому названию из текста:
-      // сырое имя с SoundCloud часто искажено (слэш, метки, версии «speed
-      // up»), и LRCLIB по нему не находит тайминги, хотя по чистому имени
-      // нашёл бы. Не блокируем ответ — текст уже готов.
-      if (
-        wantSynced &&
-        syncedResult.status === "fulfilled" &&
-        (!syncedResult.value || !syncedResult.value.found) &&
-        lyricsResult.status === "fulfilled" &&
-        lyricsResult.value?.found &&
-        lyricsResult.value?.title
-      ) {
-        const canonicalTitle = lyricsResult.value.title;
-        const canonicalArtist = lyricsResult.value.artist ?? artist;
-        if (canonicalTitle !== title || canonicalArtist !== artist) {
-          try {
-            const retry = await window.electronAPI.getSyncedLyrics(
-              canonicalTitle,
-              canonicalArtist,
-              track.duration ?? 0
-            );
-            if (retry?.found) {
-              (syncedResult as PromiseFulfilledResult<any>).value = retry;
-            }
-          } catch {
-            // Не страшно: оставляем первую (пустую) попытку.
-          }
-        }
-      }
-
-      const lyrics: {
-        found: boolean;
-        title?: string;
-        artist?: string;
-        url?: string;
-        lyrics?: string;
-        error?: string;
-      } =
-        lyricsResult.status === "fulfilled"
-          ? lyricsResult.value
-          : {
-              found: false,
-              error:
-                lyricsResult.reason instanceof Error
-                  ? lyricsResult.reason.message
-                  : "Ошибка Genius",
-            };
-
-      const synced =
-        syncedResult.status === "fulfilled" && syncedResult.value
-          ? syncedResult.value
-          : null;
+      const synced = wantSynced
+        ? await requestSyncedLyrics(track, {
+            title: lyrics.found ? lyrics.title : undefined,
+            artist: lyrics.found ? lyrics.artist : undefined,
+          }).catch(() => null)
+        : null;
 
       const lrcLines =
         synced?.found && synced.syncedLyrics ? parseLrc(synced.syncedLyrics) : [];
@@ -443,6 +419,7 @@ async function handleRequest(request: AgentRequest): Promise<unknown> {
         artist: lyrics.artist ?? null,
         url: lyrics.url ?? null,
         lyrics: lyrics.lyrics ?? null,
+        tempoModified: Boolean(lyrics.tempoModified),
         error: lyrics.error ?? null,
         synced: {
           found: lrcLines.length > 0,

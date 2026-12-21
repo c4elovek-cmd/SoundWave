@@ -191,6 +191,37 @@
   -webkit-text-fill-color: transparent;
 }
 
+/* --- Режим «по словам»: вспышка при загорании слова ---
+   Крупный шрифт усиливает эффект: вспышка акцентом + подскок заметны
+   с дальнего расстояния. Класс ставится один раз на границе слова. */
+.karaoke-fs .karaoke-word.karaoke-word-flash {
+  animation: karaoke-fs-word-flash 460ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes karaoke-fs-word-flash {
+  0% {
+    filter: brightness(1) drop-shadow(0 0 0 transparent);
+    transform: translateY(0) scale(1);
+  }
+  20% {
+    filter: brightness(1.6) drop-shadow(0 2px 26px var(--accent-subtle));
+    transform: translateY(-0.07em) scale(1.06);
+  }
+  100% {
+    filter: brightness(1) drop-shadow(0 0 0 transparent);
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* --- Режим «по слогам»: поющий слог приподнимается ---
+   В полноэкранном режиме подъём чуть больше, чем в панели. Сами слоги
+   заливаются градиентом через --syllable-fill (см. Lyrics.css — общие
+   правила действуют и здесь, панель и экран делят классы). */
+.karaoke-fs .karaoke-syllable.karaoke-syllable-singing {
+  transform: translateY(-0.06em) scale(1.045);
+  filter: brightness(1.25);
+}
+
 @keyframes karaoke-line-in {
   from {
     opacity: 0.25;

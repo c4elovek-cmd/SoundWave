@@ -11,6 +11,24 @@ import { useNetworkStore } from "../stores/networkStore";
 
 type Tab = "tracks" | "artists" | "playlists";
 
+/**
+ * Целая строка запроса — ссылка на SoundCloud?
+ *
+ * SoundCloud ищет по словам: вставленная ссылка как текст не находится
+ * вовсе (total_results: 0). Поэтому ссылку ловим и открываем напрямую
+ * через /resolve — трек, автор, плейлист или короткая on.soundcloud.com.
+ */
+const SOUNDCLOUD_URL =
+  /^https?:\/\/(www\.|m\.)?(on\.)?soundcloud\.com\/\S+$/i;
+
+/** На какой вкладке показывать объект по его kind. */
+function tabForKind(kind: unknown): Tab | null {
+  if (kind === "track") return "tracks";
+  if (kind === "user") return "artists";
+  if (kind === "playlist") return "playlists";
+  return null;
+}
+
 export default function SearchPage() {
   // Запрос может прийти с другой страницы — например, с карточек жанров.
   const { isLoggedIn, searchQuery } = useAppStore();
@@ -21,8 +39,12 @@ export default function SearchPage() {
   const [playlists, setPlaylists] = useState<SCPlaylist[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Подсказка, когда результат открыт по вставленной ссылке. */
+  const [linkInfo, setLinkInfo] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<number | null>(null);
+  /** Последняя ссылка, по которой вкладка переключалась — чтобы не гонять. */
+  const linkTabRef = useRef<string | null>(null);
 
   // Ctrl+F — фокус в поиск
   useEffect(() => {
@@ -68,6 +90,47 @@ export default function SearchPage() {
   const runSearch = async (q: string) => {
     setLoading(true);
     setError(null);
+    setLinkInfo(null);
+
+    // Ссылка на SoundCloud: открываем напрямую, текстовый поиск по ней пуст.
+    if (SOUNDCLOUD_URL.test(q)) {
+      try {
+        const entity = await scApi.resolve(q);
+        const target = tabForKind(entity.kind);
+        if (target) {
+          const name =
+            (entity.title as string) || (entity.username as string) || "объект";
+          setLinkInfo(`Открыли по ссылке: ${name}`);
+
+          // Найденное кладём в свою вкладку, остальные очищаем.
+          if (target === "tracks") {
+            setTracks([entity as unknown as SCTrack]);
+            setArtists([]);
+            setPlaylists([]);
+          } else if (target === "artists") {
+            setArtists([entity as unknown as SCUser]);
+            setTracks([]);
+            setPlaylists([]);
+          } else {
+            setPlaylists([entity as unknown as SCPlaylist]);
+            setTracks([]);
+            setArtists([]);
+          }
+
+          // Вкладку переключаем один раз на ссылку: клик по другой вкладке
+          // снова запустит поиск, и принудительный возврат бы зациклил.
+          if (linkTabRef.current !== q) {
+            linkTabRef.current = q;
+            setTab(target);
+          }
+          return;
+        }
+      } catch {
+        // Ссылка не открылась — продолжаем искать как по обычному тексту.
+        setError("Не удалось открыть ссылку — ищу по тексту");
+      }
+    }
+
     try {
       if (tab === "tracks") {
         const res = await scApi.searchTracks(q, 40);
@@ -140,6 +203,12 @@ export default function SearchPage() {
           </button>
         ))}
       </div>
+
+      {linkInfo && (
+        <div className="search-link-hint">
+          <MusicNotes size={14} /> {linkInfo}
+        </div>
+      )}
 
       {loading && (
         <div>
