@@ -85,14 +85,6 @@ type PreparedWave =
  */
 async function prepareWave(): Promise<PreparedWave> {
   const seed = await loadWaveSeed();
-
-  if (seed.likes.length === 0 && seed.followings.length === 0) {
-    useWaveStore.setState({
-      error: "Поставь несколько лайков или подпишись на артистов — и волна соберётся сама.",
-    });
-    return { status: "error", error: "Нет данных для волны" };
-  }
-
   useWaveStore.setState({ seed });
 
   const { played, disliked, artistScores, mode } = useWaveStore.getState();
@@ -115,7 +107,17 @@ async function prepareWave(): Promise<PreparedWave> {
       useWaveStore.setState({ error });
       return { status: "error", error };
     }
-    return { status: "empty" };
+
+    const emptySeed =
+      seed.likes.length === 0 &&
+      seed.followings.length === 0 &&
+      seed.history.length === 0;
+
+    const error = emptySeed
+      ? "Поставь лайки, послушай треки или подпишись на артистов — и волна соберётся сама."
+      : "Не удалось собрать волну — проверь соединение с SoundCloud.";
+    useWaveStore.setState({ error });
+    return { status: "error", error };
   }
 
   return { status: "ok", tracks };
@@ -147,6 +149,9 @@ interface WaveState {
   refill: () => Promise<SCTrack[]>;
   resetHistory: () => void;
 }
+
+/** Один долив очереди за раз: плеер может дёрнуть refill на границе трека. */
+let refillPromise: Promise<SCTrack[]> | null = null;
 
 export const useWaveStore = create<WaveState>((set, get) => ({
   active: false,
@@ -265,24 +270,32 @@ export const useWaveStore = create<WaveState>((set, get) => ({
     }
   },
 
-  refill: async () => {
-    const { seed, mode, played, disliked, artistScores } = get();
-    if (!seed) return [];
+  refill: () => {
+    if (refillPromise) return refillPromise;
 
-    const player = usePlayerStore.getState();
-    const inQueue = new Set(player.queue.map((track) => track.id));
+    refillPromise = (async () => {
+      const { seed, mode, played, disliked, artistScores } = get();
+      if (!seed) return [];
 
-    const collected = await collectWaveCandidates({
-      seed,
-      mode,
-      exclude: new Set([...played, ...disliked, ...inQueue]),
-      blockedArtists: blockedArtists(artistScores),
-      limit: 12,
+      const player = usePlayerStore.getState();
+      const inQueue = new Set(player.queue.map((track) => track.id));
+
+      const collected = await collectWaveCandidates({
+        seed,
+        mode,
+        exclude: new Set([...played, ...disliked, ...inQueue]),
+        blockedArtists: blockedArtists(artistScores),
+        limit: 12,
+      });
+
+      // Настройка «исключать DRM»: защищённые треки не доливаются в волну.
+      const excludeDrm = useSettingsStore.getState().excludeDrmTracks;
+      return excludeDrm ? collected.filter((track) => !track.drm) : collected;
+    })().finally(() => {
+      refillPromise = null;
     });
 
-    // Настройка «исключать DRM»: защищённые треки не доливаются в волну.
-    const excludeDrm = useSettingsStore.getState().excludeDrmTracks;
-    return excludeDrm ? collected.filter((track) => !track.drm) : collected;
+    return refillPromise;
   },
 
   resetHistory: () => {

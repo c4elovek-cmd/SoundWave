@@ -5,6 +5,7 @@ import { usePlayerStore } from "../../stores/playerStore";
 import { logAction } from "../../lib/actionLog";
 import { showToast } from "../../stores/toastStore";
 import { trackUrl } from "../../lib/soundcloudLinks";
+import { trackArtist } from "../../lib/trackArtist";
 import TrackMenu from "../Track/TrackMenu";
 
 interface Props {
@@ -73,7 +74,7 @@ export default function TrackCard({ track, queue }: Props) {
           e.preventDefault();
           setMenu({ x: e.clientX, y: e.clientY });
         }}
-        title={`${track.title} — ${track.user?.username ?? ""}`}
+        title={`${track.title} — ${trackArtist(track, "")}`}
       >
         <div className="track-card-art">
           {artwork ? (
@@ -108,7 +109,7 @@ export default function TrackCard({ track, queue }: Props) {
         </div>
         <div className="track-card-title">{track.title}</div>
         <div className="track-card-artist">
-          {track.user?.username ?? "Неизвестный автор"}
+          {trackArtist(track)}
         </div>
       </div>
 

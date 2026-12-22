@@ -22,6 +22,7 @@ import {
 } from "../../lib/lyrics";
 import { BUILTIN_FONTS, CUSTOM_FONT_PREFIX, fontFamilies, fontStack } from "../../lib/fonts";
 import { lyricsLink, setLyricsLink } from "../../lib/lyricsLinks";
+import { trackArtist } from "../../lib/trackArtist";
 import { KaraokeLine, paintKaraokeWords } from "./KaraokeLine";
 import "./Lyrics.css";
 
@@ -242,7 +243,7 @@ export default function LyricsPanel() {
         <div className="lyrics-track">
           <span className="lyrics-track-title">{currentTrack.title}</span>
           <span className="lyrics-track-artist">
-            {currentTrack.user?.username ?? "Неизвестный автор"}
+            {trackArtist(currentTrack)}
           </span>
         </div>
       ) : null}

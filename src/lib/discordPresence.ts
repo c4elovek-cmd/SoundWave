@@ -4,9 +4,13 @@
 // main-процесс. Здесь собираем payload и отправляем его в main.
 
 import { usePlayerStore } from "../stores/playerStore";
+import { trackArtist } from "./trackArtist";
 
-let startedAt = Math.floor(Date.now() / 1000);
 let lastTrackId: number | null = null;
+/** Сколько трек уже прослушан без учёта пауз (мс). */
+let listenedMs = 0;
+/** Момент начала текущего отрезка воспроизведения; null — пауза. */
+let playingSince: number | null = null;
 
 /**
  * Ссылка на обложку в размере, который Discord покажет без мыла.
@@ -27,27 +31,71 @@ function artworkForDiscord(url: string | null | undefined): string {
   return resized.startsWith("https://") ? resized : "";
 }
 
+/**
+ * Убирает имя исполнителя из начала названия для карточки Discord.
+ *
+ * На SoundCloud многие треки называются «Артист — Название», а имя артиста
+ * Discord показывает отдельной строкой (state). Без чистки одно и то же имя
+ * выводилось бы дважды. Название самого приложения не меняется.
+ */
+function discordTitle(title: string, artist: string): string {
+  const cleanTitle = title.trim();
+  const cleanArtist = artist.trim();
+  if (!cleanTitle || !cleanArtist) return cleanTitle;
+
+  const escaped = cleanArtist.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const prefix = new RegExp(
+    `^\\s*${escaped}\\s*(?:[-–—|:]\\s*)+`,
+    "i"
+  );
+  const stripped = cleanTitle.replace(prefix, "").trim();
+  return stripped || cleanTitle;
+}
+
 /** Отправляет текущее состояние плеера в Discord. */
 export function pushDiscordPresence(): void {
   const { currentTrack, isPlaying } = usePlayerStore.getState();
 
   if (!currentTrack) {
+    lastTrackId = null;
+    listenedMs = 0;
+    playingSince = null;
     void window.electronAPI?.setDiscordPresence?.(null);
     return;
   }
 
+  const now = Date.now();
+
   if (currentTrack.id !== lastTrackId) {
     lastTrackId = currentTrack.id;
-    startedAt = Math.floor(Date.now() / 1000);
+    listenedMs = 0;
+    playingSince = isPlaying ? now : null;
+  } else if (isPlaying && playingSince === null) {
+    playingSince = now;
+  } else if (!isPlaying && playingSince !== null) {
+    listenedMs += Math.max(0, now - playingSince);
+    playingSince = null;
   }
 
+  const artist = trackArtist(currentTrack, "SoundWave");
+  // Таймер Discord считает от startTimestamp и сам его не останавливает.
+  // На паузе не передаём метку — время исчезает, а при возобновлении
+  // ставим startTimestamp так, чтобы отсчёт продолжился с накопленного
+  // времени без учёта паузы.
+  const elapsed =
+    listenedMs + (playingSince !== null ? Math.max(0, now - playingSince) : 0);
+  const startTimestamp = isPlaying
+    ? Math.floor((now - elapsed) / 1000)
+    : undefined;
+
   void window.electronAPI?.setDiscordPresence?.({
-    details: currentTrack.title,
-    state: isPlaying ? (currentTrack.user?.username ?? "SoundWave") : "пауза",
+    details: discordTitle(currentTrack.title, artist),
+    state: isPlaying ? artist : "пауза",
     // Обложка трека вместо статичного ассета приложения.
     artworkUrl: artworkForDiscord(currentTrack.artwork_url),
-    largeText: currentTrack.title,
+    // Название уже показано в details — не дублируем его в подсказке
+    // к обложке (largeText), иначе Discord выводит трек дважды.
     smallText: isPlaying ? "Сейчас играет" : "На паузе",
-    startTimestamp: startedAt,
+    ...(startTimestamp !== undefined ? { startTimestamp } : {}),
   });
 }

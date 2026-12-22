@@ -13,6 +13,7 @@ import { useAppStore } from "../stores/appStore";
 import { downloadTrack, trackMeta } from "../stores/downloadStore";
 import { logAction } from "../lib/actionLog";
 import { SCTrack } from "../types/soundcloud";
+import { trackArtist } from "../lib/trackArtist";
 import "./Pages.css";
 
 /**
@@ -90,7 +91,7 @@ export default function TrackPage({ trackId }: { trackId: number }) {
             {track.user?.avatar_url && (
               <img src={track.user.avatar_url} alt="" />
             )}
-            <span>{track.user?.username ?? "Неизвестный автор"}</span>
+            <span>{trackArtist(track)}</span>
           </button>
 
           {track.description && (

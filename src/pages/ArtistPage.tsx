@@ -27,11 +27,10 @@ export default function ArtistPage({ artistId }: { artistId: number }) {
     setError(null);
 
     scApi
-      .getUserTracks(artistId, 50)
-      .then((res) => {
+      .getAllUserTracks(artistId, { max: 1000, pageSize: 100 })
+      .then((list) => {
         if (!alive) return;
-        const items = (res as any).collection ?? [];
-        setTracks(items.map((i: any) => i.track ?? i).filter(Boolean));
+        setTracks(list);
       })
       .catch((e) => {
         if (alive) setError(errorText(e, "Не удалось загрузить треки автора"));

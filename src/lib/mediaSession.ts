@@ -8,6 +8,7 @@
 // и Spotify: чужие процессы не читаются и в них ничего не пишется.
 
 import { usePlayerStore } from "../stores/playerStore";
+import { trackArtist } from "./trackArtist";
 
 // Типы MediaSession в lib.dom урезаны: setActionHandler без деталей запроса
 // и без действия «playpause». Описываем нужный минимум сами.
@@ -60,7 +61,7 @@ function publishMetadata(): void {
   );
   ms.metadata = new MediaMetadata({
     title: currentTrack.title,
-    artist: currentTrack.user?.username ?? "",
+    artist: trackArtist(currentTrack, ""),
     artwork: artwork
       ? [
           {

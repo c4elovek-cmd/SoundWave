@@ -56,6 +56,36 @@ export interface SCTrack {
   localPath?: string;
   /** Размер локального файла в байтах — только у строк страницы «Скачанные». */
   localSize?: number;
+  /**
+   * Метаданные правообладателя/дистрибьютора. `artist` — заявленные
+   * исполнители строкой, у совместных треков их несколько («A, B & C»).
+   * В `user` при этом лежит только загрузивший, поэтому для интерфейса
+   * имя автора берётся отсюда (см. lib/trackArtist.ts).
+   */
+  publisher_metadata?: {
+    artist?: string | null;
+    album_title?: string | null;
+    release_title?: string | null;
+  } | null;
+}
+
+/** Участник «Смешанных подборок» SoundCloud (/mixed-selections). */
+export interface SCSelectionItem {
+  id?: number | string;
+  kind?: string;
+  urn?: string;
+  title?: string;
+  tracks?: { id: number; policy?: string }[];
+}
+
+export interface SCSelection {
+  id?: string;
+  title?: string;
+  kind?: string;
+  items?: {
+    collection?: SCSelectionItem[];
+    next_href?: string | null;
+  };
 }
 
 export interface SCPlaylist {

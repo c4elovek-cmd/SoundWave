@@ -13,6 +13,7 @@ import {
 import { formatDuration, formatNumber } from "../../lib/soundcloud-api";
 import { logAction } from "../../lib/actionLog";
 import { trackUrl, userUrl } from "../../lib/soundcloudLinks";
+import { trackArtist } from "../../lib/trackArtist";
 import TrackMenu from "./TrackMenu";
 import "./TrackRow.css";
 
@@ -141,7 +142,7 @@ export default function TrackRow({
               title="Открыть страницу автора"
               onClick={openArtistPage}
             >
-              {track.user?.username ?? "Неизвестный автор"}
+              {trackArtist(track)}
             </span>
           )}
         </div>

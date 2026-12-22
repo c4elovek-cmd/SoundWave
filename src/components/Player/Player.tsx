@@ -34,6 +34,7 @@ import { formatDuration } from "../../lib/soundcloud-api";
 import { logAction } from "../../lib/actionLog";
 import { showToast } from "../../stores/toastStore";
 import { trackUrl, userUrl } from "../../lib/soundcloudLinks";
+import { trackArtist } from "../../lib/trackArtist";
 import VisualizerCanvas from "./VisualizerCanvas";
 import SoundpadAddModal from "../Soundpad/SoundpadAddModal";
 import "./Player.css";
@@ -286,7 +287,7 @@ export default function Player() {
             title="Открыть страницу автора"
             onClick={openArtistPage}
           >
-            {currentTrack.user?.username ?? ""}
+            {trackArtist(currentTrack, "")}
           </span>
           {error && (
             <span className="player-error" title={error}>

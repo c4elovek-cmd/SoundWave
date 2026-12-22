@@ -24,6 +24,7 @@ import {
 import { KaraokeLine, paintKaraokeWords } from "./KaraokeLine";
 import { fontStack } from "../../lib/fonts";
 import { formatDuration } from "../../lib/soundcloud-api";
+import { trackArtist } from "../../lib/trackArtist";
 import "./KaraokeFullscreen.css";
 
 const MIN_SIZE = 32;
@@ -251,7 +252,7 @@ export default function KaraokeFullscreen() {
             {currentTrack?.title ?? "Караоке"}
           </span>
           <span className="karaoke-fs-artist">
-            {currentTrack?.user?.username ?? "Ничего не играет"}
+            {currentTrack ? trackArtist(currentTrack) : "Ничего не играет"}
           </span>
         </div>
 

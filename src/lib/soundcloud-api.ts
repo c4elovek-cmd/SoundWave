@@ -55,6 +55,18 @@ async function myId(): Promise<number> {
   return me.id;
 }
 
+function mapStationTracks(res: any): import("../types/soundcloud").SCTrack[] {
+  return (res?.collection ?? [])
+    .map((item: any) => item?.track ?? item)
+    .filter(
+      (t: any) =>
+        t &&
+        typeof t.id === "number" &&
+        typeof t.title === "string" &&
+        t.user
+    );
+}
+
 // ———————————————————————————————————————————————
 // Endpoints
 // ———————————————————————————————————————————————
@@ -133,6 +145,166 @@ export const scApi = {
     return { collection, next_href: res?.next_href ?? null };
   },
 
+  /**
+   * Все треки пользователя: SoundCloud отдаёт коллекцию постранично через
+   * next_href (в ответе бывает и пустой «хвост» без новых треков).
+   * Используется на странице автора, чтобы не терять записи после первых 50.
+   */
+  async getAllUserTracks(
+    userId: number,
+    options: { max?: number; pageSize?: number } = {}
+  ): Promise<import("../types/soundcloud").SCTrack[]> {
+    const max = options.max ?? 1000;
+    const pageSize = options.pageSize ?? 100;
+    const result: import("../types/soundcloud").SCTrack[] = [];
+    const seen = new Set<number>();
+
+    let page: import("../types/soundcloud").SCPaginatedResponse<any> | null =
+      await this.getUserTracks(userId, pageSize);
+    let pages = 0;
+
+    while (page && pages < 50 && result.length < max) {
+      pages += 1;
+      const items = (page.collection ?? []) as any[];
+      let added = 0;
+
+      for (const item of items) {
+        const track = item?.track ?? item;
+        if (!track || typeof track.id !== "number" || seen.has(track.id)) continue;
+        seen.add(track.id);
+        result.push(track as import("../types/soundcloud").SCTrack);
+        added += 1;
+        if (result.length >= max) break;
+      }
+
+      // Пустая страница или страница без новых треков — дальше только хвост.
+      if (items.length === 0 || added === 0) break;
+
+      const next: string | null = page.next_href ?? null;
+      if (!next) break;
+      const nextPage = await this.loadNext<any>(next);
+      page = nextPage as import("../types/soundcloud").SCPaginatedResponse<any>;
+    }
+
+    return result;
+  },
+
+  // Популярные треки автора (для подборок и «Моей волны»)
+  async getUserTopTracks(
+    userId: number,
+    limit = 10
+  ): Promise<import("../types/soundcloud").SCTrack[]> {
+    const res = await apiRequest<any>(`/users/${userId}/toptracks`, { limit });
+    return (res?.collection ?? []).filter(
+      (t: any) => t && typeof t.id === "number" && t.title && t.user
+    );
+  },
+
+  // Похожие исполнители (SoundCloud Related Artists)
+  async getRelatedArtists(
+    userId: number,
+    limit = 10
+  ): Promise<import("../types/soundcloud").SCUser[]> {
+    const res = await apiRequest<any>(`/users/${userId}/relatedartists`, {
+      limit,
+      creators_only: "true",
+    });
+    return (res?.collection ?? []).filter(
+      (u: any) => u && typeof u.id === "number" && u.username
+    );
+  },
+
+  // История прослушиваний аккаунта на SoundCloud (последние треки).
+  async getPlayHistory(
+    limit = 100
+  ): Promise<import("../types/soundcloud").SCTrack[]> {
+    const res = await apiRequest<any>("/me/play-history/tracks", { limit });
+    return (res?.collection ?? [])
+      .map((item: any) => item?.track ?? item)
+      .filter((t: any) => t && typeof t.id === "number" && t.title);
+  },
+
+  // «Daily Drops»: персональные новинки дня от SoundCloud.
+  async getNewForYou(): Promise<import("../types/soundcloud").SCTrack[]> {
+    const res = await apiRequest<any>("/me/new-for-you");
+    return (res?.tracks ?? []).filter(
+      (t: any) => t && typeof t.id === "number" && t.title
+    );
+  },
+
+  // «Смешанные подборки» главной: ваши миксы, Daily Drops, Weekly Wave,
+  // «More of what you like» и другие персональные selection-ы.
+  async getMixedSelections(): Promise<import("../types/soundcloud").SCSelection[]> {
+    const res = await apiRequest<any>("/mixed-selections");
+    return Array.isArray(res?.collection) ? res.collection : [];
+  },
+
+  /**
+   * Треки по списку id одним запросом (SoundCloud принимает не больше 50 id).
+   * Возвращает полные объекты треков, порядок ответа не гарантируется.
+   */
+  async getTracksByIds(
+    ids: number[]
+  ): Promise<import("../types/soundcloud").SCTrack[]> {
+    const unique = [...new Set(ids.filter((id) => Number.isFinite(id)))];
+    const result: import("../types/soundcloud").SCTrack[] = [];
+    const seen = new Set<number>();
+
+    for (let i = 0; i < unique.length; i += 50) {
+      const chunk = unique.slice(i, i + 50);
+      const res = await apiRequest<any>("/tracks", { ids: chunk.join(",") });
+      const items = Array.isArray(res)
+        ? res
+        : Array.isArray(res?.collection)
+          ? res.collection
+          : [];
+
+      for (const track of items) {
+        if (!track || typeof track.id !== "number" || seen.has(track.id)) continue;
+        seen.add(track.id);
+        result.push(track);
+      }
+    }
+
+    return result;
+  },
+
+  // Радио SoundCloud от трека: до 50 похожих треков за один запрос.
+  async getTrackStation(
+    trackId: number
+  ): Promise<import("../types/soundcloud").SCTrack[]> {
+    const res = await apiRequest<any>(`/stations/soundcloud:track-stations:${trackId}/tracks`);
+    return mapStationTracks(res);
+  },
+
+  // Радио SoundCloud от исполнителя: артист и похожие на него.
+  async getArtistStation(
+    userId: number
+  ): Promise<import("../types/soundcloud").SCTrack[]> {
+    const res = await apiRequest<any>(`/stations/soundcloud:artist-stations:${userId}/tracks`);
+    return mapStationTracks(res);
+  },
+
+  // Лента подписок: новые треки и репосты авторов, на которых подписан.
+  async getFollowingFeed(
+    limit = 60
+  ): Promise<import("../types/soundcloud").SCTrack[]> {
+    const res = await apiRequest<any>("/stream", {
+      limit,
+      promoted_playlist: "true",
+    });
+    const result: import("../types/soundcloud").SCTrack[] = [];
+
+    for (const activity of res?.collection ?? []) {
+      const track = activity?.track ?? activity?.track_data;
+      if (track && typeof track === "object" && typeof track.id === "number") {
+        result.push(track);
+      }
+    }
+
+    return result;
+  },
+
   // Прямая ссылка на аудиофайл трека
   async getStreamUrl(trackId: number): Promise<{ url: string; protocol: string }> {
     if (!window.electronAPI?.resolveStream) {
@@ -193,6 +365,47 @@ export const scApi = {
     return this.search(query, "playlists", limit) as Promise<
       import("../types/soundcloud").SCPaginatedResponse<import("../types/soundcloud").SCPlaylist>
     >;
+  },
+
+  /**
+   * Свежие треки по запросу: /search/tracks с фильтром по дате загрузки.
+   * SoundCloud поддерживает filter.created_at = last_day/last_week/last_month/last_year.
+   */
+  async searchFreshTracks(
+    query: string,
+    createdAt: "last_day" | "last_week" | "last_month" | "last_year" = "last_week",
+    limit = 25
+  ): Promise<import("../types/soundcloud").SCTrack[]> {
+    const res = await apiRequest<any>("/search/tracks", {
+      q: query,
+      limit,
+      "filter.created_at": createdAt,
+      sort: "hotness",
+    });
+    return (res?.collection ?? []).filter(
+      (t: any) =>
+        t &&
+        (t.kind === undefined || t.kind === "track") &&
+        typeof t.id === "number" &&
+        t.title &&
+        t.user
+    );
+  },
+
+  // Свежие треки по тегу (страница тега SoundCloud, /recent-tracks/:tag).
+  async getRecentTracksByTag(
+    tag: string,
+    limit = 25
+  ): Promise<import("../types/soundcloud").SCTrack[]> {
+    const res = await apiRequest<any>(`/recent-tracks/${encodeURIComponent(tag)}`, { limit });
+    return (res?.collection ?? []).filter(
+      (t: any) =>
+        t &&
+        (t.kind === undefined || t.kind === "track") &&
+        typeof t.id === "number" &&
+        t.title &&
+        t.user
+    );
   },
 
   // Загрузить следующую страницу

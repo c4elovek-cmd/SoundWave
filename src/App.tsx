@@ -20,6 +20,7 @@ import PlaylistPage from "./pages/PlaylistPage";
 import DownloadedPage from "./pages/DownloadedPage";
 import SoundpadPage from "./pages/SoundpadPage";
 import { logAction } from "./lib/actionLog";
+import { trackArtist } from "./lib/trackArtist";
 import Player from "./components/Player/Player";
 import LyricsPanel from "./components/Lyrics/LyricsPanel";
 import KaraokeFullscreen from "./components/Lyrics/KaraokeFullscreen";
@@ -674,7 +675,7 @@ export default function App() {
                       {t.title}
                     </span>
                     <span className="track-artist" style={{ fontSize: 11 }}>
-                      {t.user?.username ?? "Неизвестный автор"}
+                      {trackArtist(t)}
                     </span>
                   </div>
                   <button

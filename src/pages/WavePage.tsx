@@ -13,6 +13,7 @@ import { usePlayerStore } from "../stores/playerStore";
 import { useWaveStore } from "../stores/waveStore";
 import { WAVE_MODES } from "../lib/wave";
 import { formatDuration } from "../lib/soundcloud-api";
+import { trackArtist } from "../lib/trackArtist";
 import { useNetworkStore } from "../stores/networkStore";
 import "./Pages.css";
 import "./WavePage.css";
@@ -69,8 +70,8 @@ export default function WavePage() {
             </div>
             <h1 className="wave-title">Музыка, которая знает твои вкусы</h1>
             <p className="wave-sub">
-              Волна собирается из твоих лайков, подписок и похожих треков. Войди в
-              SoundCloud — и она заиграет.
+              Волна собирается из твоих лайков, подписок, истории прослушиваний и
+              рекомендаций SoundCloud. Войди в SoundCloud — и она заиграет.
             </p>
             <div className="wave-actions">
               <button
@@ -111,8 +112,8 @@ export default function WavePage() {
 
           <h1 className="wave-title">Бесконечный поток по твоим вкусам</h1>
           <p className="wave-sub">
-            Лайки, подписки и похожие треки. Волна сама решает, что поставить дальше —
-            и не заканчивается.
+            Лайки, история прослушиваний, персональные миксы и радио SoundCloud.
+            Волна сама решает, что поставить дальше — и не заканчивается.
           </p>
 
           <div className="wave-actions">
@@ -184,7 +185,7 @@ export default function WavePage() {
             <div className="wave-now-text">
               <div className="wave-now-title">{currentTrack.title}</div>
               <div className="wave-now-artist">
-                {currentTrack.user?.username ?? "Неизвестный автор"}
+                {trackArtist(currentTrack)}
               </div>
               <div className="wave-progress">
                 <span style={{ width: `${Math.min(100, Math.max(0, progress * 100))}%` }} />
@@ -233,7 +234,7 @@ export default function WavePage() {
                   <div className="wave-row-text">
                     <div className="wave-row-title">{track.title}</div>
                     <div className="wave-row-artist">
-                      {track.user?.username ?? "Неизвестный автор"}
+                      {trackArtist(track)}
                     </div>
                   </div>
 
