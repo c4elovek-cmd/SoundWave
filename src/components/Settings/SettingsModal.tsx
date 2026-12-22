@@ -30,7 +30,10 @@ import {
   syncCustomFonts,
 } from "../../lib/fonts";
 import { BUILTIN_THEMES, CustomTheme, themeDataId } from "../../lib/themes";
-import { pushDiscordPresence } from "../../lib/discordPresence";
+import {
+  pushDiscordPresence,
+  SOUNDWAVE_DOWNLOAD_BUTTON,
+} from "../../lib/discordPresence";
 import { showToast } from "../../stores/toastStore";
 import ThemeEditor from "../ThemeEditor/ThemeEditor";
 import "./SettingsModal.css";
@@ -212,7 +215,6 @@ export default function SettingsModal() {
   } | null>(null);
   const [appVersion, setAppVersion] = useState("");
   const [updateChannel, setUpdateChannel] = useState("stable");
-  const [soundpadHotkeys, setSoundpadHotkeys] = useState(false);
   const [updateManifestUrl, setUpdateManifestUrl] = useState("");
   const [updateManifestDraft, setUpdateManifestDraft] = useState("");
   const [portDraft, setPortDraft] = useState(String(settings.agentApiPort));
@@ -309,9 +311,6 @@ export default function SettingsModal() {
       const v = typeof url === "string" ? url : "";
       setUpdateManifestUrl(v);
       setUpdateManifestDraft(v);
-    });
-    void window.electronAPI?.getSoundpadHotkeys?.().then((value) => {
-      if (typeof value === "boolean") setSoundpadHotkeys(value);
     });
     });
     void window.electronAPI?.getProxyUrl?.().then((url) => {
@@ -933,20 +932,6 @@ export default function SettingsModal() {
             </Row>
 
             <Row
-              label="Глобальные хоткеи саундпада"
-              hint="Ctrl+Alt+1..9 играют первые девять звуков даже из игры — окно может быть свёрнуто. Повторное нажатие останавливает звук"
-            >
-              <Switch
-                checked={soundpadHotkeys}
-                onChange={(value) => {
-                  setSoundpadHotkeys(value);
-                  void window.electronAPI?.setSoundpadHotkeys?.(value);
-                }}
-                label="Глобальные хоткеи саундпада"
-              />
-            </Row>
-
-            <Row
               label="Не ставить DRM-треки в очередь"
               hint="Защищённые треки не попадают в «Мою волну» и очередь. Включить такой трек можно только вручную"
             >
@@ -1170,6 +1155,7 @@ export default function SettingsModal() {
                       largeText: "SoundWave",
                       smallText: "Проверка",
                       startTimestamp: Math.floor(Date.now() / 1000),
+                      buttons: [SOUNDWAVE_DOWNLOAD_BUTTON],
                     });
                   }}
                 >

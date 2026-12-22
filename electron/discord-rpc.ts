@@ -19,6 +19,11 @@ const RECONNECT_DELAY = 5000;
 /** Как часто напоминаем Discord о нашей активности. */
 const HEARTBEAT_INTERVAL = 60_000;
 
+export interface DiscordButton {
+  label: string;
+  url: string;
+}
+
 export interface DiscordActivity {
   details?: string;
   state?: string;
@@ -27,6 +32,8 @@ export interface DiscordActivity {
   largeImageKey?: string;
   largeImageText?: string;
   startTimestamp?: number;
+  /** Кнопки под активностью: Discord принимает максимум две. */
+  buttons?: DiscordButton[];
 }
 
 export class DiscordRpc {
@@ -255,6 +262,9 @@ export class DiscordRpc {
               details: activity.details,
               state: activity.state,
               ...(Object.keys(assets).length ? { assets } : {}),
+              ...(activity.buttons?.length
+                ? { buttons: activity.buttons }
+                : {}),
               timestamps: activity.startTimestamp
                 ? { start: activity.startTimestamp }
                 : undefined,

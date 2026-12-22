@@ -203,7 +203,7 @@ fn set_config_value(key: String, value: Value) -> Result<(), String> {
     match key.as_str() {
         "theme" | "baseTheme" if value.is_string() => config::set_value(&key, value),
         "volume" if value.as_f64().is_some() => config::set_value(&key, value),
-        "closeToTray" | "soundpadHotkeys" | "agentApiEnabled" | "actionLog"
+        "closeToTray" | "agentApiEnabled" | "actionLog"
             if value.is_boolean() =>
         {
             config::set_value(&key, value)
@@ -1031,6 +1031,30 @@ fn set_discord_presence(app: AppHandle, presence: Option<Value>) -> Result<bool,
         .trim()
         .to_string();
 
+    // Кнопки активности: только https-ссылки, подпись до 32 символов,
+    // Discord принимает не больше двух кнопок.
+    let buttons: Vec<discord::DiscordButton> = presence
+        .get("buttons")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let label = item.get("label")?.as_str()?.trim();
+                    let url = item.get("url")?.as_str()?.trim();
+                    if label.is_empty() || !url.starts_with("https://") {
+                        return None;
+                    }
+                    Some(discord::DiscordButton {
+                        label: label.chars().take(32).collect(),
+                        url: url.to_string(),
+                    })
+                })
+                .take(2)
+                .collect()
+        })
+        .unwrap_or_default();
+
     let activity = discord::DiscordActivity {
         details: presence
             .get("details")
@@ -1067,6 +1091,7 @@ fn set_discord_presence(app: AppHandle, presence: Option<Value>) -> Result<bool,
             .and_then(|v| v.as_str())
             .map(String::from),
         start_timestamp: presence.get("startTimestamp").and_then(|v| v.as_i64()),
+        buttons,
     };
 
     rpc.set_activity(Some(activity));
@@ -1441,82 +1466,6 @@ fn minimize_to_tray(app: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Глобальные хоткеи саундпада: Ctrl+Alt+1..9 играют первые девять звуков
-/// даже когда окно свернуто в трей или в фокусе другая игра.
-///
-/// Схема с модификатором обязательна: голые цифры в игре/мессенджере
-/// перехватить себе нельзя — текст перестанет набираться.
-fn register_soundpad_hotkeys(app: &AppHandle) {
-    use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut};
-
-    let config = config::load();
-    let enabled = config
-        .get("soundpadHotkeys")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if !enabled {
-        return;
-    }
-
-    let codes = [
-        Code::Digit1, Code::Digit2, Code::Digit3, Code::Digit4, Code::Digit5,
-        Code::Digit6, Code::Digit7, Code::Digit8, Code::Digit9,
-    ];
-
-    for (index, code) in codes.iter().enumerate() {
-        let event = format!("soundpad-hotkey-{}", index + 1);
-        let shortcut = Shortcut::new(Some(
-            tauri_plugin_global_shortcut::Modifiers::CONTROL
-                | tauri_plugin_global_shortcut::Modifiers::ALT,
-        ), *code);
-
-        let handler_event = event.clone();
-        let hotkey_index = index + 1;
-        if let Err(e) = app.global_shortcut().on_shortcut(shortcut, move |app, _, _| {
-            let _ = app.emit("soundpad-hotkey", hotkey_index);
-            let _ = app.emit(&handler_event, ());
-        }) {
-            eprintln!("Саундпад: хоткей {} недоступен: {e}", index + 1);
-            continue;
-        }
-
-        if let Err(e) = app.global_shortcut().register(shortcut) {
-            eprintln!("Саундпад: хоткей {} не зарегистрирован: {e}", index + 1);
-        }
-    }
-}
-
-/// Перерегистрировать хоткеи саундпада после смены настройки.
-#[tauri::command]
-fn set_soundpad_hotkeys(app: AppHandle, enabled: bool) -> Result<bool, String> {
-    let _ = config::set_value("soundpadHotkeys", Value::Bool(enabled));
-
-    // Сначала снимаем всё, что могло быть зарегистрировано раньше.
-    use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
-    let codes = [
-        Code::Digit1, Code::Digit2, Code::Digit3, Code::Digit4, Code::Digit5,
-        Code::Digit6, Code::Digit7, Code::Digit8, Code::Digit9,
-    ];
-    for code in codes {
-        let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), code);
-        let _ = app.global_shortcut().unregister(shortcut);
-    }
-
-    if enabled {
-        register_soundpad_hotkeys(&app);
-    }
-    Ok(true)
-}
-
-/// Текущее состояние настройки хоткеев саундпада.
-#[tauri::command]
-fn get_soundpad_hotkeys() -> bool {
-    config::load()
-        .get("soundpadHotkeys")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-}
-
 /// Медиа-клавиши: play/pause, следующий, предыдущий трек.
 fn register_media_keys(app: &AppHandle) {
     use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut};
@@ -1792,8 +1741,7 @@ async fn test_proxy(url: String) -> Result<String, String> {
 /// Если передан файл — открываем его папку и выделяем сам файл, а не
 /// запускаем его в плеере. Это ожидаемое поведение кнопки «Открыть»
 /// после скачивания: человек хочет увидеть, куда лёг трек.
-/// Если передан "downloads" — открывает системную папку «Загрузки»,
-/// если "soundpad" — папку саундпада в данных приложения.
+/// Если передан "downloads" — открывает системную папку «Загрузки».
 #[tauri::command]
 fn open_path(app: AppHandle, path: String) -> Result<bool, String> {
     let target = if path == "downloads" || path.is_empty() {
@@ -1801,15 +1749,8 @@ fn open_path(app: AppHandle, path: String) -> Result<bool, String> {
             .download_dir()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| "shell:Downloads".to_string())
-    } else if path == "soundpad" {
-        soundpad_dir(&app)?.to_string_lossy().to_string()
-    } else if path == "steam-soundpad" {
-        match steam_soundpad_dir() {
-            Some(dir) => dir.to_string_lossy().to_string(),
-            None => return Err("Steam SoundPad не установлен".to_string()),
-        }
     } else {
-        // Произвольный путь — только внутри папок загрузок или саундпада.
+        // Произвольный путь — только внутри папки загрузок.
         if path.contains('"') || path.chars().any(|c| c.is_control()) {
             return Err("Недопустимый путь".to_string());
         }
@@ -1818,17 +1759,15 @@ fn open_path(app: AppHandle, path: String) -> Result<bool, String> {
             .download_dir()
             .ok()
             .and_then(|p| p.canonicalize().ok());
-        let soundpad = soundpad_dir(&app).ok().and_then(|p| p.canonicalize().ok());
-        let steam = steam_soundpad_dir().and_then(|p| p.canonicalize().ok());
         let candidate = std::path::PathBuf::from(&path)
             .canonicalize()
             .map_err(|_| "Файл или папка не найдены".to_string())?;
-        let inside = [downloads, soundpad, steam]
+        let inside = [downloads]
             .into_iter()
             .flatten()
             .any(|dir| candidate.starts_with(dir));
         if !inside {
-            return Err("Путь лежит вне папок SoundWave".to_string());
+            return Err("Путь лежит вне папки загрузок".to_string());
         }
         candidate.to_string_lossy().to_string()
     };
@@ -2609,496 +2548,6 @@ fn list_downloads(app: AppHandle) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-// --- Саундпад ---------------------------------------------------------------
-
-/// Папка саундпада: данные приложения / soundpad.
-///
-/// Лежит отдельно от «Загрузок»: пользователь может чистить загрузки,
-/// не теряя сохранённые звуки. Интерфейс играет эти файлы через
-/// asset-протокол — область `$APPDATA/soundpad/**` в tauri.conf.json.
-fn soundpad_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Не удалось найти папку данных: {e}"))?
-        .join("soundpad");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку саундпада: {e}"))?;
-    Ok(dir)
-}
-
-/// Папка Steam SoundPad (%APPDATA%\Leppsoft), если он установлен.
-///
-/// Проверяем по живому списку звуков `soundlist.spl`: левое дублирование
-/// папки без самого приложения не нужно — писать туда некуда.
-fn steam_soundpad_dir() -> Option<std::path::PathBuf> {
-    let dir = std::env::var("APPDATA")
-        .ok()
-        .map(|base| std::path::PathBuf::from(base).join("Leppsoft"))?;
-    if dir.join("soundlist.spl").exists() {
-        Some(dir)
-    } else {
-        None
-    }
-}
-
-/// Уникальный hash записи SoundPad: три числа, как у самого Steam SoundPad.
-fn soundpad_hash() -> String {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let tick = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let seed = stamp.wrapping_add((std::process::id() as u64) << 32) ^ tick.wrapping_add(0x9e3779b97f4a7c15);
-    format!(
-        "{}-{}-{}",
-        (seed >> 17) as u32,
-        (seed % 10_000_000) as u32,
-        ((seed * 31 + tick * 7919) % 10_000_000) as u32
-    )
-}
-
-/// Экранирование для XML-атрибутов.
-fn xml_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-/// Сегодняшняя дата: ISO-строка «2026-11-07» — такой формат пишет SoundPad.
-fn today_date() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let days = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| (d.as_secs() / 86_400) as i64)
-        .unwrap_or(0);
-
-    // civil_from_days (алгоритм Ховарда Хиннанта): дни с 1970-01-01 → дата.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-
-    format!("{year:04}-{m:02}-{d:02}")
-}
-
-/// Длительность для SoundPad: минуты и секунды — «4:05».
-fn soundpad_duration(seconds: f64) -> String {
-    let total = if seconds.is_finite() && seconds > 0.0 {
-        seconds.round() as u64
-    } else {
-        0
-    };
-    format!("{}:{:02}", total / 60, total % 60)
-}
-
-/// Дописывает запись в список звуков Steam SoundPad (`soundlist.spl`).
-///
-/// Атомарно — во временный файл и переименованием. Внимание: если SoundPad
-/// запущен, он хранит список в памяти и при выходе перезапишет файл своим
-/// содержимым, поэтому интерфейс подсказывает перезапустить его.
-fn steam_soundpad_add(
-    steam_dir: &std::path::Path,
-    file: &std::path::Path,
-    title: &str,
-    artist: &str,
-    duration_seconds: f64,
-) -> Result<(), String> {
-    let list_path = steam_dir.join("soundlist.spl");
-    let mut content = std::fs::read_to_string(&list_path)
-        .map_err(|e| format!("Не удалось прочитать список SoundPad: {e}"))?;
-
-    let position = content
-        .rfind("</Soundlist>")
-        .ok_or_else(|| "Список SoundPad поврежден — запись добавлена не будет".to_string())?;
-
-    let entry = format!(
-        "  <Sound hash=\"{hash}\" url=\"{url}\" artist=\"{artist}\" title=\"{title}\" duration=\"{duration}\" addedOn=\"{today}\"/>\n",
-        hash = soundpad_hash(),
-        url = xml_escape(&file.to_string_lossy()),
-        artist = xml_escape(artist),
-        title = xml_escape(title),
-        duration = soundpad_duration(duration_seconds),
-        today = today_date(),
-    );
-
-    content.insert_str(position, &entry);
-
-    let tmp = steam_dir.join("soundlist.spl.soundwave.tmp");
-    std::fs::write(&tmp, content)
-        .map_err(|e| format!("Не удалось записать список SoundPad: {e}"))?;
-    std::fs::rename(&tmp, &list_path)
-        .map_err(|e| format!("Не удалось обновить список SoundPad: {e}"))?;
-
-    Ok(())
-}
-
-/// Сохранить звук в саундпад: целый трек копируется, фрагмент вырезается ffmpeg.
-///
-/// `start`/`end` — секунды в исходном файле. Без них файл копируется как
-/// есть (трек уже скачан в mp3). Фрагмент перекодируется в mp3, чтобы
-/// границы были точными: потоковое копирование режет по ключевым кадрам.
-#[tauri::command]
-async fn soundpad_save(
-    app: AppHandle,
-    input: String,
-    title: String,
-    artist: String,
-    start: Option<f64>,
-    end: Option<f64>,
-    duration: Option<f64>,
-) -> Result<Value, String> {
-    let input_path = std::path::PathBuf::from(&input);
-    if !input_path.is_file() {
-        return Err("Исходный файл не найден — скачайте трек заново".to_string());
-    }
-
-    let dir = soundpad_dir(&app)?;
-    let file_name = format!(
-        "{} - {}.mp3",
-        safe_file_name(&artist),
-        safe_file_name(&title)
-    );
-    let target = unique_path(&dir, &file_name);
-
-    match (start, end) {
-        (Some(start), Some(end)) => {
-            // Границы проверяем до запуска ffmpeg: понятная ошибка лучше
-            // молчаливого пустого файла.
-            if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
-                return Err("Неверные границы фрагмента".to_string());
-            }
-            let length = end - start;
-            if length > 300.0 {
-                return Err("Фрагмент длиннее 5 минут — выберите кусок короче".to_string());
-            }
-
-            // Поиск ffmpeg запускает процесс — уводим его из потока рантайма.
-            let ffmpeg = tokio::task::spawn_blocking(find_ffmpeg)
-                .await
-                .map_err(|e| e.to_string())?;
-            let Some(ffmpeg) = ffmpeg else {
-                return Err(
-                    "Для нарезки фрагментов нужен ffmpeg — установите его и повторите"
-                        .to_string(),
-                );
-            };
-
-            let output = ffmpeg_command(&ffmpeg)
-                .args([
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    // -ss до -i: быстрый поиск, а при перекодировании
-                    // ffmpeg всё равно режет точно по указанной секунде.
-                    "-ss",
-                    &format!("{start:.3}"),
-                    "-i",
-                    &input,
-                    "-t",
-                    &format!("{length:.3}"),
-                    "-vn",
-                    "-codec:a",
-                    "libmp3lame",
-                    "-q:a",
-                    "2",
-                    "-metadata",
-                    &format!("title={title}"),
-                    "-metadata",
-                    &format!("artist={artist}"),
-                ])
-                .arg(&target)
-                .output()
-                .await
-                .map_err(|e| format!("Не удалось запустить ffmpeg: {e}"))?;
-
-            if !output.status.success() {
-                let _ = tokio::fs::remove_file(&target).await;
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let last = stderr.trim().lines().last().unwrap_or("неизвестная ошибка");
-                return Err(format!("Не удалось вырезать фрагмент: {last}"));
-            }
-        }
-        _ => {
-            // Целый трек: просто копия рядом с приложением.
-            tokio::fs::copy(&input_path, &target)
-                .await
-                .map_err(|e| format!("Не удалось сохранить звук: {e}"))?;
-        }
-    }
-
-    // Steam SoundPad: если установлен, звук попадает и в его список.
-    // Файл копируем в его папку, чтобы запись жила независимо от наших
-    // загрузок, и дописываем его в soundlist.spl.
-    let mut steam_soundpad = false;
-    if let Some(steam_dir) = steam_soundpad_dir() {
-        let steam_files = steam_dir.join("SoundWave");
-        if let Err(e) = std::fs::create_dir_all(&steam_files) {
-            return Err(format!("Не удалось подготовить папку SoundPad: {e}"));
-        }
-        let steam_file = unique_path(
-            &steam_files,
-            &format!(
-                "{} - {}.mp3",
-                safe_file_name(&artist),
-                safe_file_name(&title)
-            ),
-        );
-
-        tokio::fs::copy(&target, &steam_file)
-            .await
-            .map_err(|e| format!("Не удалось скопировать звук для SoundPad: {e}"))?;
-
-        let seconds = match (start, end) {
-            (Some(s), Some(e)) => e - s,
-            _ => duration.unwrap_or(0.0),
-        };
-
-        steam_soundpad_add(&steam_dir, &steam_file, &title, &artist, seconds)?;
-        steam_soundpad = true;
-    }
-
-    Ok(serde_json::json!({
-        "ok": true,
-        "path": target.to_string_lossy(),
-        "steamSoundpad": steam_soundpad,
-    }))
-}
-
-/// Длительность аудио в секундах через ffprobe (или ffmpeg).
-///
-/// Ошибки не критичны: если длительность узнать не удалось, вернём 0 —
-/// интерфейс покажет «?», а воспроизведение всё равно работает.
-fn probe_audio_duration(path: &std::path::Path) -> f64 {
-    use std::process::{Command, Stdio};
-
-    #[cfg(windows)]
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    /// Синхронный запуск без окна консоли (для spawn_blocking).
-    fn quiet(exe: &std::path::Path) -> Command {
-        let mut command = Command::new(exe);
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        command
-    }
-
-    let Some(ffmpeg) = find_ffmpeg() else {
-        return 0.0;
-    };
-
-    // ffprobe рядом с ffmpeg — точный и быстрый способ.
-    if let Some(ffprobe) = ffmpeg.parent().map(|d| d.join("ffprobe.exe")).filter(|p| p.is_file()) {
-        if let Ok(output) = quiet(&ffprobe)
-            .args([
-                "-v", "error",
-                "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1",
-            ])
-            .arg(path)
-            .output()
-        {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                if let Ok(value) = text.trim().parse::<f64>() {
-                    return value.max(0.0);
-                }
-            }
-        }
-    }
-
-    // Запасной путь: ffmpeg -i, длительность в stderr («Duration: 00:03:25.11»).
-    if let Ok(output) = quiet(&ffmpeg)
-        .args(["-hide_banner", "-i"])
-        .arg(path)
-        .output()
-    {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        for line in stderr.lines() {
-            if let Some(rest) = line.trim().strip_prefix("Duration:") {
-                let parts: Vec<&str> = rest.trim().split(':').collect();
-                if parts.len() == 3 {
-                    let h: f64 = parts[0].trim().parse().unwrap_or(0.0);
-                    let m: f64 = parts[1].trim().parse().unwrap_or(0.0);
-                    let s: f64 = parts[2].trim().parse().unwrap_or(0.0);
-                    return (h * 3600.0 + m * 60.0 + s).max(0.0);
-                }
-            }
-        }
-    }
-
-    0.0
-}
-
-/// Импорт звука с диска в саундпад.
-///
-/// Принимает любой аудиофайл (mp3/wav/ogg/flac/m4a/opus), копирует его в
-/// папку саундпада под уникальным именем — оригинал не трогается.
-/// Возвращает путь к копии и длительность в секундах (0 — если не узнали).
-#[tauri::command]
-async fn soundpad_import(
-    app: AppHandle,
-    source: String,
-    title: String,
-    artist: String,
-) -> Result<Value, String> {
-    let src = std::path::PathBuf::from(&source);
-    if !src.is_file() {
-        return Err("Файл не найден".to_string());
-    }
-
-    // Расширение сохраняем: плеер и фильтры полагаются на него.
-    let ext = src
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_else(|| "mp3".to_string());
-    let allowed = ["mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus", "webm"];
-    if !allowed.contains(&ext.as_str()) {
-        return Err(format!("Формат .{ext} не поддерживается"));
-    }
-
-    let dir = soundpad_dir(&app)?;
-    let stem = if title.trim().is_empty() {
-        src.file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("sound")
-            .to_string()
-    } else {
-        title.trim().to_string()
-    };
-    let file_name = format!("{} - {}.{}", safe_file_name(&artist), safe_file_name(&stem), ext);
-    let target = unique_path(&dir, &file_name);
-
-    tokio::fs::copy(&src, &target)
-        .await
-        .map_err(|e| format!("Не удалось скопировать файл: {e}"))?;
-
-    let path_string = target.to_string_lossy().to_string();
-    let duration = tokio::task::spawn_blocking(move || probe_audio_duration(&target))
-        .await
-        .map_err(|e| e.to_string())?;
-
-    Ok(serde_json::json!({
-        "ok": true,
-        "path": path_string,
-        "duration": duration,
-    }))
-}
-
-/// Диалог выбора аудиофайлов и импорт их в саундпад.
-///
-/// Один вызов = один диалог: интерфейс получает готовые записи, а не пути,
-/// поэтому вся логика (уникальные имена, длительность) живёт в бэкенде.
-#[tauri::command]
-async fn soundpad_import_dialog(app: AppHandle) -> Vec<Value> {
-    use tauri_plugin_dialog::DialogExt;
-
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-
-    app.dialog()
-        .file()
-        .set_title("Выбери звуки для саундпада")
-        .add_filter(
-            "Аудио",
-            &["mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus", "webm"],
-        )
-        .pick_files(move |paths| {
-            let _ = sender.send(paths);
-        });
-
-    let Ok(paths) = receiver.await else {
-        return vec![];
-    };
-    let Some(paths) = paths else { return vec![] };
-
-    let dir = match soundpad_dir(&app) {
-        Ok(dir) => dir,
-        Err(_) => return vec![],
-    };
-
-    let mut imported = Vec::new();
-
-    for path in paths {
-        let Ok(src) = path.into_path() else { continue };
-
-        let ext = src
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        let allowed = ["mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus", "webm"];
-        if !allowed.contains(&ext.as_str()) {
-            continue;
-        }
-
-        // Имя пода — имя файла без расширения; артист пустой (свой файл).
-        let stem = src
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Звук")
-            .to_string();
-
-        let file_name = format!("{} - {}.{}", safe_file_name(""), safe_file_name(&stem), ext);
-        let target = unique_path(&dir, &file_name);
-
-        if tokio::fs::copy(&src, &target).await.is_err() {
-            continue;
-        }
-
-        let target_for_probe = target.clone();
-        let duration = tokio::task::spawn_blocking(move || probe_audio_duration(&target_for_probe))
-            .await
-            .unwrap_or(0.0);
-
-        imported.push(serde_json::json!({
-            "name": stem,
-            "path": target.to_string_lossy(),
-            "duration": duration,
-        }));
-    }
-
-    imported
-}
-
-/// Удалить файл из саундпада.
-///
-/// Принимаем только пути внутри папки саундпада: команда не должна
-/// удалять произвольные файлы, даже если интерфейс ошибётся.
-#[tauri::command]
-fn soundpad_delete(app: AppHandle, path: String) -> Result<Value, String> {
-    let dir = soundpad_dir(&app)?;
-    let target = std::path::PathBuf::from(&path);
-
-    let inside = target
-        .canonicalize()
-        .ok()
-        .zip(dir.canonicalize().ok())
-        .map(|(file, base)| file.starts_with(base))
-        .unwrap_or(false);
-    if !inside {
-        return Err("Файл лежит вне папки саундпада".to_string());
-    }
-
-    std::fs::remove_file(&target).map_err(|e| format!("Не удалось удалить файл: {e}"))?;
-    Ok(serde_json::json!({ "ok": true }))
-}
-
 // --- Окно ------------------------------------------------------------------
 
 fn main_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
@@ -3222,9 +2671,6 @@ pub fn run() {
             // Медиа-клавиши: play/pause, следующий, предыдущий.
             register_media_keys(app.handle());
 
-            // Глобальные хоткеи саундпада (Ctrl+Alt+1..9), если включены.
-            register_soundpad_hotkeys(app.handle());
-
             // Локальный API для агентов.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -3345,12 +2791,6 @@ pub fn run() {
             find_download,
             find_downloads,
             list_downloads,
-            soundpad_save,
-            soundpad_import,
-            soundpad_import_dialog,
-            set_soundpad_hotkeys,
-            get_soundpad_hotkeys,
-            soundpad_delete,
             get_proxy_url,
             set_proxy_url,
             test_proxy,

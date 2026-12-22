@@ -31,6 +31,13 @@ pub const DEFAULT_DISCORD_CLIENT_ID: &str = "1562164443893211307";
 /// Ассет по умолчанию для обложки в профиле.
 pub const DEFAULT_DISCORD_ASSET: &str = "wave";
 
+/// Кнопка под активностью Discord (до двух штук).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiscordButton {
+    pub label: String,
+    pub url: String,
+}
+
 /// Активность, которую показываем в профиле.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +56,8 @@ pub struct DiscordActivity {
     pub large_image_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_timestamp: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<DiscordButton>,
 }
 
 /// Состояние подключения и текущая активность.
@@ -391,6 +400,15 @@ async fn send_activity<W>(
             }
             if !assets.is_empty() {
                 value.insert("assets".to_string(), Value::Object(assets));
+            }
+
+            if !activity.buttons.is_empty() {
+                let buttons: Vec<Value> = activity
+                    .buttons
+                    .iter()
+                    .map(|button| json!({ "label": button.label, "url": button.url }))
+                    .collect();
+                value.insert("buttons".to_string(), Value::Array(buttons));
             }
 
             // Тип 2 — LISTENING: Discord пишет «Слушает …», а не «Играет в …»

@@ -11,8 +11,9 @@
   opacity: 0.6;
 }
 
-/* Контент плеера — поверх визуализатора */
-.player-bar > :not(.visualizer-canvas) {
+/* Контент плеера — поверх визуализатора; всплывающая подсказка громкости
+   остаётся абсолютной. */
+.player-bar > :not(.visualizer-canvas):not(.volume-hint) {
   position: relative;
   z-index: 1;
 }

@@ -320,6 +320,8 @@ export function createTauriBridge(): Window["electronAPI"] {
       largeText?: string;
       smallText?: string;
       startTimestamp?: number;
+      /** Кнопки под активностью (Discord показывает до двух). */
+      buttons?: { label: string; url: string }[];
     } | null) => invoke<boolean>("set_discord_presence", { presence }),
 
     // --- Настройки локального API ---
@@ -392,50 +394,6 @@ export function createTauriBridge(): Window["electronAPI"] {
       invoke<
         { file: string; path: string; size: number; modified: number }[]
       >("list_downloads", {}),
-    /** Саундпад: сохранить трек целиком или вырезать фрагмент. */
-    soundpadSave: (
-      input: string,
-      title: string,
-      artist: string,
-      start?: number,
-      end?: number,
-      duration?: number
-    ) =>
-      invoke<{
-        ok: boolean;
-        path?: string;
-        steamSoundpad?: boolean;
-        error?: string;
-      }>("soundpad_save", {
-        input,
-        title,
-        artist,
-        start: start ?? null,
-        end: end ?? null,
-        duration: duration ?? null,
-      }),
-    /** Саундпад: удалить сохранённый файл. */
-    soundpadDelete: (path: string) =>
-      invoke<{ ok: boolean; error?: string }>("soundpad_delete", { path }),
-    /** Саундпад: диалог выбора файлов с диска → готовые записи. */
-    soundpadImportDialog: () =>
-      invoke<
-        { name: string; path: string; duration: number }[]
-      >("soundpad_import_dialog"),
-    /** Саундпад: импорт конкретного файла (без диалога). */
-    soundpadImport: (source: string, title: string, artist: string) =>
-      invoke<{ ok: boolean; path?: string; duration?: number; error?: string }>(
-        "soundpad_import",
-        { source, title, artist }
-      ),
-    /** Саундпад: нажат глобальный хоткей N (1..9). */
-    onSoundpadHotkey: (callback: (index: number) => void) =>
-      subscribe<number>("soundpad-hotkey", callback),
-    /** Саундпад: включить/выключить глобальные хоткеи Ctrl+Alt+1..9. */
-    setSoundpadHotkeys: (enabled: boolean) =>
-      invoke<boolean>("set_soundpad_hotkeys", { enabled }),
-    /** Саундпад: включены ли глобальные хоткеи. */
-    getSoundpadHotkeys: () => invoke<boolean>("get_soundpad_hotkeys"),
     openPath: (target: string) =>
       invoke<{ ok: boolean; error?: string }>("open_path", { path: target }),
     onDownloadProgress: (

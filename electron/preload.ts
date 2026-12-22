@@ -169,6 +169,8 @@ if (!isAppPage) {
         largeText?: string;
         smallText?: string;
         startTimestamp?: number;
+        /** Кнопки под активностью (Discord показывает до двух). */
+        buttons?: { label: string; url: string }[];
       } | null
     ) => ipcRenderer.invoke("discord-presence", presence),
 
@@ -201,17 +203,6 @@ if (!isAppPage) {
     ) => ipcRenderer.invoke("find-downloads", tracks),
     // Все скачанные mp3 — страница «Скачанные»
     listDownloads: () => ipcRenderer.invoke("list-downloads"),
-    // Саундпад: сохранить трек целиком или вырезать фрагмент [start, end]
-    soundpadSave: (
-      input: string,
-      title: string,
-      artist: string,
-      start?: number,
-      end?: number,
-      duration?: number
-    ) => ipcRenderer.invoke("soundpad-save", input, title, artist, start, end, duration),
-    // Саундпад: удалить сохранённый файл
-    soundpadDelete: (path: string) => ipcRenderer.invoke("soundpad-delete", path),
     onDownloadProgress: (
       callback: (info: {
         trackId: number;

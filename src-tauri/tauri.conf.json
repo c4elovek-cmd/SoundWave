@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "SoundWave",
-  "version": "0.6.18",
+  "version": "0.6.19",
   "identifier": "com.c4elovek.soundwave",
   "build": {
     "frontendDist": "../dist",
@@ -31,7 +31,7 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$DOWNLOAD/**", "$APPDATA/soundpad/**"]
+        "scope": ["$DOWNLOAD/**"]
       }
     }
   },

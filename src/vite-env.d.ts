@@ -136,37 +136,6 @@ declare global {
       listDownloads: () => Promise<
         { file: string; path: string; size: number; modified: number }[]
       >;
-      /** Саундпад: сохранить трек целиком или вырезать фрагмент [start, end] в секундах. */
-      soundpadSave: (
-        input: string,
-        title: string,
-        artist: string,
-        start?: number,
-        end?: number,
-        duration?: number
-      ) => Promise<{
-        ok: boolean;
-        path?: string;
-        steamSoundpad?: boolean;
-        error?: string;
-      }>;
-      /** Саундпад: удалить сохранённый файл. */
-      soundpadDelete: (path: string) => Promise<{ ok: boolean; error?: string }>;
-      /** Саундпад: диалог выбора файлов с диска → готовые записи. */
-      soundpadImportDialog: () => Promise<
-        { name: string; path: string; duration: number }[]
-      >;
-      /** Саундпад: импорт конкретного файла (без диалога). */
-      soundpadImport: (
-        source: string,
-        title: string,
-        artist: string
-      ) => Promise<{ ok: boolean; path?: string; duration?: number; error?: string }>;
-      /** Саундпад: нажат глобальный хоткей N (1..9). */
-      onSoundpadHotkey: (callback: (index: number) => void) => () => void;
-      /** Саундпад: глобальные хоткеи Ctrl+Alt+1..9. */
-      setSoundpadHotkeys: (enabled: boolean) => Promise<boolean>;
-      getSoundpadHotkeys: () => Promise<boolean>;
       onDownloadProgress: (
         callback: (info: {
           trackId: number;
@@ -235,6 +204,8 @@ declare global {
           largeText?: string;
           smallText?: string;
           startTimestamp?: number;
+          /** Кнопки под активностью (Discord показывает до двух). */
+          buttons?: { label: string; url: string }[];
         } | null
       ) => Promise<boolean>;
       agentApiConfig: (config?: {

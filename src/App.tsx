@@ -18,7 +18,6 @@ import TrackPage from "./pages/TrackPage";
 import ArtistPage from "./pages/ArtistPage";
 import PlaylistPage from "./pages/PlaylistPage";
 import DownloadedPage from "./pages/DownloadedPage";
-import SoundpadPage from "./pages/SoundpadPage";
 import { logAction } from "./lib/actionLog";
 import { trackArtist } from "./lib/trackArtist";
 import Player from "./components/Player/Player";
@@ -529,8 +528,6 @@ export default function App() {
         return <LibraryPage mode="likes" />;
       case "downloads":
         return <DownloadedPage />;
-      case "soundpad":
-        return <SoundpadPage />;
       case "track":
         return currentTrackId ? (
           <TrackPage trackId={currentTrackId} />

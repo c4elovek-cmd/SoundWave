@@ -158,8 +158,17 @@
 
 .search-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 20px;
+}
+
+.search-section {
+  margin-bottom: 30px;
+}
+
+.search-section:last-child {
+  margin-bottom: 0;
 }
 
 .search-tab {
@@ -720,6 +729,21 @@
   font-weight: 700;
   color: var(--text-primary);
   margin-bottom: 12px;
+}
+
+.detail-tabs {
+  margin-bottom: 22px;
+}
+
+.detail-subsection {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin: 18px 0 10px;
+}
+
+.detail-empty {
+  padding: 32px 16px;
 }
 /* ===== Жанры и настроения на главной ===== */
 

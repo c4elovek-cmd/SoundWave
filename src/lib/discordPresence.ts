@@ -6,6 +6,19 @@
 import { usePlayerStore } from "../stores/playerStore";
 import { trackArtist } from "./trackArtist";
 
+export const SOUNDWAVE_DOWNLOAD_URL =
+  "https://github.com/c4elovek-cmd/SoundWave/releases/latest";
+
+/** Кнопка под активностью Discord: ведёт на страницу последнего релиза. */
+export const SOUNDWAVE_DOWNLOAD_BUTTON: { label: string; url: string } = {
+  label: "Скачать SoundWave",
+  url: SOUNDWAVE_DOWNLOAD_URL,
+};
+
+const DISCORD_BUTTONS: { label: string; url: string }[] = [
+  SOUNDWAVE_DOWNLOAD_BUTTON,
+];
+
 let lastTrackId: number | null = null;
 /** Сколько трек уже прослушан без учёта пауз (мс). */
 let listenedMs = 0;
@@ -96,6 +109,7 @@ export function pushDiscordPresence(): void {
     // Название уже показано в details — не дублируем его в подсказке
     // к обложке (largeText), иначе Discord выводит трек дважды.
     smallText: isPlaying ? "Сейчас играет" : "На паузе",
+    buttons: DISCORD_BUTTONS,
     ...(startTimestamp !== undefined ? { startTimestamp } : {}),
   });
 }

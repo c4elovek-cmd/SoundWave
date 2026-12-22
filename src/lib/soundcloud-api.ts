@@ -55,6 +55,48 @@ async function myId(): Promise<number> {
   return me.id;
 }
 
+/**
+ * Загружает коллекцию SoundCloud постранично через next_href.
+ * Нужна для альбомов, плейлистов и репостов автора.
+ */
+async function fetchAllPages<T>(
+  path: string,
+  params: Record<string, string | number>,
+  max: number,
+  mapItem: (item: any) => T | null
+): Promise<T[]> {
+  const result: T[] = [];
+  const seen = new Set<number>();
+  let page: any = await apiRequest<any>(path, params);
+  let pages = 0;
+
+  while (page && pages < 30 && result.length < max) {
+    pages += 1;
+    const items = (page.collection ?? []) as any[];
+    let added = 0;
+
+    for (const item of items) {
+      const value = mapItem(item);
+      if (!value) continue;
+      const id = (value as any).id;
+      if (typeof id === "number") {
+        if (seen.has(id)) continue;
+        seen.add(id);
+      }
+      result.push(value);
+      added += 1;
+      if (result.length >= max) break;
+    }
+
+    if (items.length === 0 || added === 0) break;
+    const next: string | null = page.next_href ?? null;
+    if (!next) break;
+    page = await apiRequest<any>(next);
+  }
+
+  return result;
+}
+
 function mapStationTracks(res: any): import("../types/soundcloud").SCTrack[] {
   return (res?.collection ?? [])
     .map((item: any) => item?.track ?? item)
@@ -187,6 +229,78 @@ export const scApi = {
     }
 
     return result;
+  },
+
+  // Альбомы и EP автора (SoundCloud хранит их как playlists с is_album = true).
+  async getUserAlbums(
+    userId: number,
+    limit = 100
+  ): Promise<import("../types/soundcloud").SCPlaylist[]> {
+    return fetchAllPages(
+      `/users/${userId}/albums`,
+      { limit: 100 },
+      limit,
+      (item) => {
+        const playlist = item?.playlist ?? item;
+        return playlist &&
+          typeof playlist.id === "number" &&
+          typeof playlist.title === "string"
+          ? (playlist as import("../types/soundcloud").SCPlaylist)
+          : null;
+      }
+    );
+  },
+
+  // Плейлисты автора без альбомов и EP.
+  async getUserPlaylistsWithoutAlbums(
+    userId: number,
+    limit = 100
+  ): Promise<import("../types/soundcloud").SCPlaylist[]> {
+    return fetchAllPages(
+      `/users/${userId}/playlists_without_albums`,
+      { limit: 100 },
+      limit,
+      (item) => {
+        const playlist = item?.playlist ?? item;
+        return playlist &&
+          typeof playlist.id === "number" &&
+          typeof playlist.title === "string"
+          ? (playlist as import("../types/soundcloud").SCPlaylist)
+          : null;
+      }
+    );
+  },
+
+  // Репосты автора: треки и плейлисты из ленты /stream/users/{id}/reposts.
+  async getUserReposts(
+    userId: number,
+    limit = 200
+  ): Promise<import("../types/soundcloud").SCArtistRepost[]> {
+    return fetchAllPages(
+      `/stream/users/${userId}/reposts`,
+      { limit: 100 },
+      limit,
+      (item): import("../types/soundcloud").SCArtistRepost | null => {
+        const track = item?.track;
+        if (
+          track &&
+          typeof track.id === "number" &&
+          typeof track.title === "string" &&
+          track.user
+        ) {
+          return { kind: "track", id: track.id, track };
+        }
+        const playlist = item?.playlist;
+        if (
+          playlist &&
+          typeof playlist.id === "number" &&
+          typeof playlist.title === "string"
+        ) {
+          return { kind: "playlist", id: playlist.id, playlist };
+        }
+        return null;
+      }
+    );
   },
 
   // Популярные треки автора (для подборок и «Моей волны»)
@@ -345,26 +459,70 @@ export const scApi = {
   // (`kind=user`): у них нет ни `title`, ни `user`, и рендер на них падал
   // с «Cannot read properties of undefined (reading 'username')» —
   // React размонтировал всё дерево, и окно становилось чёрным.
+  // /search/tracks: старый /search?type=tracks теперь подмешивает
+  // плейлисты и профили, поэтому идём в типизированный endpoint.
   async searchTracks(query: string, limit = 30) {
-    const res = (await this.search(query, "tracks", limit)) as import("../types/soundcloud").SCPaginatedResponse<any>;
+    const res = (await apiRequest<any>("/search/tracks", {
+      q: query,
+      limit,
+    })) as import("../types/soundcloud").SCPaginatedResponse<any>;
     const collection = (res.collection ?? []).filter(
-      (t: any) => t && (t.kind === undefined || t.kind === "track") && typeof t.id === "number" && t.title
+      (t: any) =>
+        t &&
+        (t.kind === undefined || t.kind === "track") &&
+        typeof t.id === "number" &&
+        t.title &&
+        t.user
     );
     return { ...res, collection } as typeof res;
   },
 
   // Поиск пользователей
   async searchUsers(query: string, limit = 20) {
-    return this.search(query, "users", limit) as Promise<
-      import("../types/soundcloud").SCPaginatedResponse<import("../types/soundcloud").SCUser>
-    >;
+    const res = await apiRequest<any>("/search/users", { q: query, limit });
+    return {
+      ...res,
+      collection: (res?.collection ?? []).filter(
+        (u: any) => u && typeof u.id === "number" && typeof u.username === "string"
+      ),
+    } as import("../types/soundcloud").SCPaginatedResponse<import("../types/soundcloud").SCUser>;
   },
 
-  // Поиск плейлистов
+  // Поиск плейлистов (без альбомов и EP — для них отдельный поиск).
   async searchPlaylists(query: string, limit = 20) {
-    return this.search(query, "playlists", limit) as Promise<
-      import("../types/soundcloud").SCPaginatedResponse<import("../types/soundcloud").SCPlaylist>
-    >;
+    const res = await apiRequest<any>("/search/playlists", { q: query, limit });
+    const collection = (res?.collection ?? [])
+      .map((i: any) => i?.playlist ?? i)
+      .filter(
+        (p: any) =>
+          p &&
+          typeof p.id === "number" &&
+          typeof p.title === "string" &&
+          p.is_album !== true &&
+          p.set_type !== "album" &&
+          p.set_type !== "ep"
+      );
+    return {
+      ...res,
+      collection,
+    } as import("../types/soundcloud").SCPaginatedResponse<import("../types/soundcloud").SCPlaylist>;
+  },
+
+  // Поиск альбомов и EP.
+  async searchAlbums(query: string, limit = 20) {
+    const res = await apiRequest<any>("/search/albums", { q: query, limit });
+    const collection = (res?.collection ?? [])
+      .map((i: any) => i?.playlist ?? i)
+      .filter(
+        (p: any) =>
+          p &&
+          typeof p.id === "number" &&
+          typeof p.title === "string"
+      );
+    return {
+      ...res,
+      collection,
+    } as import("../types/soundcloud").SCPaginatedResponse<import("../types/soundcloud").SCPlaylist>;
   },
 
   /**

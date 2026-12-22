@@ -178,11 +178,18 @@
 
 .sidebar > *,
 .app-main > *,
-.player-bar > *,
+.player-bar > :not(.visualizer-canvas):not(.volume-hint),
 .queue-panel > *,
 .hero > * {
   position: relative;
   z-index: 1;
+}
+
+/* Канвас визуализатора — фон плеера, а не колонка сетки: иначе он
+   сдвигает трек и контролы и прячет правые кнопки (текст, очередь, звук). */
+.player-bar > .visualizer-canvas {
+  position: absolute;
+  z-index: 0;
 }
 
 .app-main {

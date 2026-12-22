@@ -294,6 +294,13 @@
   transition: width 250ms linear;
 }
 
+.wave-now-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
 .wave-play {
   width: 46px;
   height: 46px;

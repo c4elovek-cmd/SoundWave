@@ -3091,30 +3091,16 @@ function setupIPC() {  // Получить сохранённые настрой
   ipcMain.handle("open-path", async (_event, target: string) => {
     try {
       const downloads = path.resolve(app.getPath("downloads"));
-      const soundpad = path.resolve(soundpadDir());
-      const steam = steamSoundpadDir();
-      const steamPath = steam ? path.resolve(steam) : null;
 
       if (target === "downloads" || !target) {
         await shell.openPath(downloads);
         return { ok: true };
       }
-      if (target === "soundpad") {
-        await shell.openPath(soundpad);
-        return { ok: true };
-      }
-      if (target === "steam-soundpad") {
-        if (!steamPath) return { ok: false, error: "Steam SoundPad не установлен" };
-        await shell.openPath(steamPath);
-        return { ok: true };
-      }
 
       // Произвольный путь открываем только на показ в проводнике и только
-      // если файл лежит в одной из папок приложения — никаких запусков exe.
+      // если файл лежит в папке загрузок — никаких запусков exe.
       const candidate = path.resolve(target);
-      const allowedRoots = [downloads, soundpad, steamPath].filter(
-        (dir): dir is string => Boolean(dir)
-      );
+      const allowedRoots = [downloads];
       const inside = allowedRoots.some(
         (dir) =>
           candidate.toLowerCase() === dir.toLowerCase() ||
@@ -3432,236 +3418,6 @@ function setupIPC() {  // Получить сохранённые настрой
 
     out.sort((a, b) => b.modified - a.modified);
     return out;
-  });
-
-  // --- Саундпад -------------------------------------------------------------
-
-  /**
-   * Папка саундпада: данные приложения / soundpad.
-   *
-   * Лежит отдельно от «Загрузок»: пользователь может чистить загрузки,
-   * не теряя сохранённые звуки.
-   */
-  function soundpadDir(): string {
-    const dir = path.join(app.getPath("userData"), "soundpad");
-    mkdirSync(dir, { recursive: true });
-    return dir;
-  }
-
-  /**
-   * Папка Steam SoundPad (%APPDATA%\Leppsoft), если он установлен.
-   * Проверяем по живому списку звуков `soundlist.spl`: папка без самого
-   * приложения не нужна — писать туда некуда.
-   */
-  function steamSoundpadDir(): string | null {
-    const dir = path.join(app.getPath("appData"), "Leppsoft");
-    return existsSync(path.join(dir, "soundlist.spl")) ? dir : null;
-  }
-
-  /** Экранирование для XML-атрибутов soundlist.spl. */
-  function xmlEscape(value: string): string {
-    return value
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  /** Длительность для SoundPad: минуты и секунды — «4:05». */
-  function soundpadDuration(seconds: number): string {
-    const total = Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : 0;
-    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
-  }
-
-  /**
-   * Дописывает запись в список звуков Steam SoundPad (`soundlist.spl`).
-   *
-   * Атомарно — во временный файл и переименованием. Внимание: если SoundPad
-   * запущен, он хранит список в памяти и при выходе перезапишет файл своим
-   * содержимым, поэтому интерфейс подсказывает перезапустить его.
-   */
-  async function steamSoundpadAdd(
-    steamDir: string,
-    filePath: string,
-    title: string,
-    artist: string,
-    durationSeconds: number
-  ): Promise<void> {
-    const listPath = path.join(steamDir, "soundlist.spl");
-    let content = await fsPromises.readFile(listPath, "utf8");
-
-    const position = content.lastIndexOf("</Soundlist>");
-    if (position < 0) {
-      throw new Error("Список SoundPad поврежден — запись добавлена не будет");
-    }
-
-    const hash = [
-      randomBytes(4).readUInt32BE(0),
-      randomBytes(4).readUInt32BE(0) % 10_000_000,
-      randomBytes(4).readUInt32BE(0) % 10_000_000,
-    ].join("-");
-    const today = new Date().toISOString().slice(0, 10);
-
-    const entry =
-      `  <Sound hash="${hash}" url="${xmlEscape(filePath)}" ` +
-      `artist="${xmlEscape(artist)}" title="${xmlEscape(title)}" ` +
-      `duration="${soundpadDuration(durationSeconds)}" addedOn="${today}"/>\n`;
-
-    content = content.slice(0, position) + entry + content.slice(position);
-
-    const tmp = path.join(steamDir, "soundlist.spl.soundwave.tmp");
-    await fsPromises.writeFile(tmp, content, "utf8");
-    await fsPromises.rename(tmp, listPath);
-  }
-
-  /** Вырезать фрагмент [start, end] из файла в mp3. Бросает ошибку при неудаче. */
-  function cutFragment(
-    input: string,
-    output: string,
-    start: number,
-    end: number,
-    title: string,
-    artist: string
-  ): Promise<void> {
-    const ffmpeg = findFfmpeg();
-    if (!ffmpeg) {
-      return Promise.reject(
-        new Error("Для нарезки фрагментов нужен ffmpeg — установите его и повторите")
-      );
-    }
-
-    return new Promise((resolve, reject) => {
-      const child = spawn(
-        ffmpeg,
-        [
-          "-hide_banner",
-          "-loglevel",
-          "error",
-          "-y",
-          // -ss до -i: быстрый поиск, при перекодировании граница точная.
-          "-ss",
-          start.toFixed(3),
-          "-i",
-          input,
-          "-t",
-          (end - start).toFixed(3),
-          "-vn",
-          "-codec:a",
-          "libmp3lame",
-          "-q:a",
-          "2",
-          "-metadata",
-          `title=${title}`,
-          "-metadata",
-          `artist=${artist}`,
-          output,
-        ],
-        { windowsHide: true }
-      );
-
-      let stderr = "";
-      child.stderr?.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString();
-      });
-
-      child.on("error", (e) => reject(new Error(`ffmpeg: ${e.message}`)));
-      child.on("close", (code) => {
-        if (code === 0) resolve();
-        else {
-          const last = stderr.trim().split("\n").pop() ?? `код ${code}`;
-          reject(new Error(`Не удалось вырезать фрагмент: ${last}`));
-        }
-      });
-    });
-  }
-
-  // Сохранить звук в саундпад: целый трек копируется, фрагмент режется ffmpeg.
-  ipcMain.handle(
-    "soundpad-save",
-    async (
-      _event,
-      input: string,
-      title: string,
-      artist: string,
-      start?: number,
-      end?: number,
-      duration?: number
-    ) => {
-      try {
-        if (!input || !existsSync(input)) {
-          return { ok: false, error: "Исходный файл не найден — скачайте трек заново" };
-        }
-
-        const dir = soundpadDir();
-        const target = uniqueFilePath(
-          dir,
-          `${safeFileName(String(artist ?? ""))} - ${safeFileName(String(title ?? ""))}.mp3`
-        );
-
-        if (typeof start === "number" && typeof end === "number") {
-          if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
-            return { ok: false, error: "Неверные границы фрагмента" };
-          }
-          if (end - start > 300) {
-            return { ok: false, error: "Фрагмент длиннее 5 минут — выберите кусок короче" };
-          }
-          await cutFragment(input, target, start, end, String(title ?? ""), String(artist ?? ""));
-        } else {
-          // rename не работает между дисками — копируем.
-          await fsPromises.copyFile(input, target);
-        }
-
-        // Steam SoundPad: если установлен, звук попадает и в его список.
-        // Файл копируем в его папку, чтобы запись жила независимо от
-        // наших загрузок, и дописываем его в soundlist.spl.
-        let steamSoundpad = false;
-        const steamDir = steamSoundpadDir();
-        if (steamDir) {
-          const steamFiles = path.join(steamDir, "SoundWave");
-          await fsPromises.mkdir(steamFiles, { recursive: true });
-          const steamFile = uniqueFilePath(
-            steamFiles,
-            `${safeFileName(String(artist ?? ""))} - ${safeFileName(String(title ?? ""))}.mp3`
-          );
-          await fsPromises.copyFile(target, steamFile);
-          const seconds =
-            typeof start === "number" && typeof end === "number"
-              ? end - start
-              : (duration ?? 0);
-          await steamSoundpadAdd(
-            steamDir,
-            steamFile,
-            String(title ?? ""),
-            String(artist ?? ""),
-            seconds
-          );
-          steamSoundpad = true;
-        }
-
-        return { ok: true, path: target, steamSoundpad };
-      } catch (e) {
-        const message = e instanceof Error ? e.message : "Не удалось сохранить звук";
-        log.warn("Саундпад:", message);
-        return { ok: false, error: message };
-      }
-    }
-  );
-
-  // Удалить файл из саундпада — только внутри его папки.
-  ipcMain.handle("soundpad-delete", (_event, target: string) => {
-    try {
-      const dir = soundpadDir();
-      const resolved = path.resolve(String(target ?? ""));
-      const base = path.resolve(dir);
-      if (!resolved.startsWith(base + path.sep)) {
-        return { ok: false, error: "Файл лежит вне папки саундпада" };
-      }
-      unlinkSync(resolved);
-      return { ok: true };
-    } catch (e) {
-      const message = e instanceof Error ? e.message : "Не удалось удалить файл";
-      return { ok: false, error: message };
-    }
   });
 
   // Окно входа — единственное дополнительное окно приложения
@@ -4295,6 +4051,7 @@ function setupIPC() {  // Получить сохранённые настрой
             largeText?: string;
             smallText?: string;
             startTimestamp?: number;
+            buttons?: { label: string; url: string }[];
           }
         | null
     ) => {
@@ -4318,6 +4075,29 @@ function setupIPC() {  // Получить сохранённые настрой
       const artwork = String(presence.artworkUrl ?? "").trim();
       const configuredImage = String(store.get("discordLargeImage") ?? "").trim();
 
+      // Кнопки активности: только https-ссылки, подпись до 32 символов,
+      // Discord принимает не больше двух кнопок.
+      const buttons = (Array.isArray(presence.buttons) ? presence.buttons : [])
+        .filter(
+          (button) =>
+            button &&
+            typeof button.label === "string" &&
+            typeof button.url === "string"
+        )
+        .map((button) => ({
+          label: button.label.trim().slice(0, 32),
+          url: button.url.trim(),
+        }))
+        .filter((button) => {
+          if (!button.label) return false;
+          try {
+            return new URL(button.url).protocol === "https:";
+          } catch {
+            return false;
+          }
+        })
+        .slice(0, 2);
+
       discord.setActivity({
         details: presence.details,
         state: presence.state,
@@ -4329,6 +4109,7 @@ function setupIPC() {  // Получить сохранённые настрой
           DEFAULT_DISCORD_ASSET,
         largeImageText: presence.largeText,
         startTimestamp: presence.startTimestamp,
+        buttons: buttons.length ? buttons : undefined,
       });
 
       return true;

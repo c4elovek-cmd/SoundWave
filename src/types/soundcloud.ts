@@ -101,7 +101,15 @@ export interface SCPlaylist {
   created_at: string;
   likes_count?: number;
   reposts_count?: number;
+  /** Альбом или EP (SoundCloud хранит их как playlists с is_album = true). */
+  is_album?: boolean;
+  set_type?: string | null;
 }
+
+/** Запись из ленты репостов автора: трек или плейлист. */
+export type SCArtistRepost =
+  | { kind: "track"; id: number; track: SCTrack }
+  | { kind: "playlist"; id: number; playlist: SCPlaylist };
 
 export interface SCLike {
   track: SCTrack;

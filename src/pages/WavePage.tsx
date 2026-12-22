@@ -5,6 +5,7 @@ import {
   Pause,
   Play,
   SignIn,
+  TextAa,
   ThumbsDown,
   Waveform,
 } from "../lib/icons";
@@ -26,7 +27,7 @@ function artworkUrl(trackArtwork: string | null): string {
 }
 
 export default function WavePage() {
-  const { isLoggedIn } = useAppStore();
+  const { isLoggedIn, lyricsVisible, toggleLyrics } = useAppStore();
   const {
     active,
     loading,
@@ -192,17 +193,27 @@ export default function WavePage() {
               </div>
             </div>
 
-            <button
-              className="wave-play"
-              onClick={togglePlay}
-              title={isPlaying ? "Пауза" : "Играть"}
-            >
-              {isPlaying ? (
-                <Pause size={20} weight="fill" />
-              ) : (
-                <Play size={20} weight="fill" />
-              )}
-            </button>
+            <div className="wave-now-actions">
+              <button
+                className={`icon-btn ${lyricsVisible ? "active" : ""}`}
+                onClick={toggleLyrics}
+                title="Текст песни"
+                aria-label="Текст песни"
+              >
+                <TextAa size={19} />
+              </button>
+              <button
+                className="wave-play"
+                onClick={togglePlay}
+                title={isPlaying ? "Пауза" : "Играть"}
+              >
+                {isPlaying ? (
+                  <Pause size={20} weight="fill" />
+                ) : (
+                  <Play size={20} weight="fill" />
+                )}
+              </button>
+            </div>
           </div>
         </section>
       )}
