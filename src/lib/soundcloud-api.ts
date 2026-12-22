@@ -231,6 +231,69 @@ export const scApi = {
     return result;
   },
 
+  // Ссылки из профиля автора: соцсети, сайт, e-mail.
+  async getUserWebProfiles(
+    userId: number
+  ): Promise<import("../types/soundcloud").SCWebProfile[]> {
+    const res = await apiRequest<any>(
+      `/users/soundcloud:users:${userId}/web-profiles`
+    );
+    return (Array.isArray(res) ? res : [])
+      .filter((p: any) => p && typeof p.url === "string" && p.url.trim())
+      .map((p: any) => ({
+        url: String(p.url).trim(),
+        network: p.network ?? null,
+        title: p.title ?? null,
+        username: p.username ?? null,
+      }));
+  },
+
+  // ID авторов, на которых подписан текущий пользователь.
+  async getMyFollowingIds(): Promise<number[]> {
+    const id = await myId();
+    const result: number[] = [];
+    const seen = new Set<number>();
+    let path: string | null = `/users/${id}/followings/ids`;
+    let pages = 0;
+
+    while (path && pages < 20) {
+      pages += 1;
+      const res: any = await apiRequest<any>(
+        path,
+        pages === 1 ? { limit: 500 } : {}
+      );
+      const items = (res?.collection ?? []) as any[];
+      let added = 0;
+      for (const item of items) {
+        const value = typeof item === "number" ? item : item?.id;
+        if (typeof value === "number" && !seen.has(value)) {
+          seen.add(value);
+          result.push(value);
+          added += 1;
+        }
+      }
+      if (items.length === 0 || added === 0) break;
+      const next: string | null = res?.next_href ?? null;
+      if (!next) break;
+      path = next;
+    }
+
+    return result;
+  },
+
+  // Подписаться / отписаться от автора (PUT/DELETE /me/followings/{id}).
+  async followUser(userId: number, follow: boolean): Promise<boolean> {
+    if (!window.electronAPI?.scWrite) {
+      throw new Error("Подписка доступна только в десктопном приложении");
+    }
+    await window.electronAPI.scWrite(
+      follow ? "PUT" : "DELETE",
+      `/me/followings/${userId}`,
+      {}
+    );
+    return follow;
+  },
+
   // Альбомы и EP автора (SoundCloud хранит их как playlists с is_album = true).
   async getUserAlbums(
     userId: number,
@@ -321,7 +384,6 @@ export const scApi = {
   ): Promise<import("../types/soundcloud").SCUser[]> {
     const res = await apiRequest<any>(`/users/${userId}/relatedartists`, {
       limit,
-      creators_only: "true",
     });
     return (res?.collection ?? []).filter(
       (u: any) => u && typeof u.id === "number" && u.username

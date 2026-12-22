@@ -85,6 +85,10 @@ const NAMES: Record<string, string> = {
   DownloadSimple: "download",
   ClipboardText: "content_paste",
   Stop: "stop",
+  Envelope: "mail",
+  Share: "share",
+  UserPlus: "person_add",
+  Ellipsis: "more_horiz",
 };
 
 /** Ось wght шрифта для каждого «веса» Phosphor. */
@@ -200,3 +204,7 @@ export const Waveform = makeIcon("Waveform");
 export const DownloadSimple = makeIcon("DownloadSimple");
 export const ClipboardText = makeIcon("ClipboardText");
 export const Stop = makeIcon("Stop");
+export const Envelope = makeIcon("Envelope");
+export const Share = makeIcon("Share");
+export const UserPlus = makeIcon("UserPlus");
+export const Ellipsis = makeIcon("Ellipsis");

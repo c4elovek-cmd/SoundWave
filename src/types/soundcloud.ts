@@ -7,11 +7,26 @@ export interface SCUser {
   avatar_url: string;
   /** Страница автора на SoundCloud. */
   permalink_url?: string;
+  permalink?: string;
+  urn?: string;
+  description?: string | null;
   followers_count?: number;
+  /** В v2 API поле называется followings_count, но встречается и following_count. */
   following_count?: number;
+  followings_count?: number;
   playlist_count?: number;
   track_count?: number;
   likes_count?: number;
+  verified?: boolean;
+  city?: string | null;
+}
+
+/** Ссылка из профиля SoundCloud (соцсеть, сайт или e-mail). */
+export interface SCWebProfile {
+  url: string;
+  network?: string | null;
+  title?: string | null;
+  username?: string | null;
 }
 
 export interface SCTrack {
