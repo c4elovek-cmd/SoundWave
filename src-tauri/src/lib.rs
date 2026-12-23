@@ -2550,6 +2550,109 @@ fn list_downloads(app: AppHandle) -> Result<Vec<Value>, String> {
 
 // --- Окно ------------------------------------------------------------------
 
+#[derive(Clone, Copy, Debug)]
+struct WindowRect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+#[derive(Default)]
+struct WindowAnim {
+    maximized: bool,
+    animating: bool,
+    restore: Option<WindowRect>,
+    generation: u64,
+}
+
+#[derive(Clone, Default)]
+struct WindowAnimState {
+    inner: std::sync::Arc<std::sync::Mutex<WindowAnim>>,
+}
+
+fn ease_out_cubic(t: f64) -> f64 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+fn lerp_rect(from: WindowRect, to: WindowRect, t: f64) -> WindowRect {
+    let lerp = |a: i32, b: i32| -> i32 {
+        (a as f64 + (b - a) as f64 * t).round() as i32
+    };
+    WindowRect {
+        x: lerp(from.x, to.x),
+        y: lerp(from.y, to.y),
+        w: lerp(from.w, to.w),
+        h: lerp(from.h, to.h),
+    }
+}
+
+fn default_restore_rect(win: &tauri::WebviewWindow) -> WindowRect {
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
+        let work = monitor.work_area();
+        let ww = work.size.width as i32;
+        let wh = work.size.height as i32;
+        let w = ww.min(1280);
+        let h = wh.min(800);
+        return WindowRect {
+            x: work.position.x + (ww - w) / 2,
+            y: work.position.y + (wh - h) / 2,
+            w,
+            h,
+        };
+    }
+    WindowRect {
+        x: 100,
+        y: 100,
+        w: 1280,
+        h: 800,
+    }
+}
+
+/// Плавно переводит внешние границы окна из `from` в `to`.
+/// Использует сильную ease-out кривую, чтобы движение ощущалось мягко.
+async fn animate_window_bounds(
+    win: &tauri::WebviewWindow,
+    from: WindowRect,
+    to: WindowRect,
+    deco_w: u32,
+    deco_h: u32,
+) {
+    const MIN_W: u32 = 900;
+    const MIN_H: u32 = 600;
+    const DURATION_MS: u64 = 260;
+
+    let start = std::time::Instant::now();
+    let duration = std::time::Duration::from_millis(DURATION_MS);
+
+    loop {
+        let progress = (start.elapsed().as_secs_f64() / duration.as_secs_f64()).min(1.0);
+        let rect = lerp_rect(from, to, ease_out_cubic(progress));
+        let inner_w = (rect.w.max(0) as u32).saturating_sub(deco_w).max(MIN_W);
+        let inner_h = (rect.h.max(0) as u32).saturating_sub(deco_h).max(MIN_H);
+
+        let _ = win.set_position(tauri::PhysicalPosition::new(rect.x, rect.y));
+        let _ = win.set_size(tauri::PhysicalSize::new(inner_w, inner_h));
+
+        if progress >= 1.0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+
+    // Финальный кадр — точно в целевом положении и размере.
+    let inner_w = (to.w.max(0) as u32).saturating_sub(deco_w).max(MIN_W);
+    let inner_h = (to.h.max(0) as u32).saturating_sub(deco_h).max(MIN_H);
+    let _ = win.set_position(tauri::PhysicalPosition::new(to.x, to.y));
+    let _ = win.set_size(tauri::PhysicalSize::new(inner_w, inner_h));
+}
+
 fn main_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     app.get_webview_window("main")
 }
@@ -2562,18 +2665,91 @@ async fn window_minimize(app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn window_toggle_maximize(app: tauri::AppHandle) -> Result<bool, String> {
+fn window_toggle_maximize(
+    app: tauri::AppHandle,
+    state: State<'_, WindowAnimState>,
+) -> Result<bool, String> {
     let win = main_window(&app).ok_or_else(|| "Главное окно не найдено".to_string())?;
-    if win.is_maximized().map_err(|e| e.to_string())? {
-        win.unmaximize().map_err(|e| e.to_string())?;
-    } else {
-        win.maximize().map_err(|e| e.to_string())?;
+    let anim_state = state.inner.clone();
+    let mut guard = anim_state
+        .lock()
+        .map_err(|_| "Состояние окна недоступно".to_string())?;
+
+    // Повторный клик во время анимации не запускает вторую.
+    if guard.animating {
+        return Ok(guard.maximized);
     }
-    win.is_maximized().map_err(|e| e.to_string())
+
+    let native_maximized = win.is_maximized().unwrap_or(false);
+    let currently_maximized = guard.maximized || native_maximized;
+
+    let from_pos = win.outer_position().map_err(|e| e.to_string())?;
+    let from_size = win.outer_size().map_err(|e| e.to_string())?;
+    let inner_size = win.inner_size().map_err(|e| e.to_string())?;
+    let deco_w = from_size.width.saturating_sub(inner_size.width);
+    let deco_h = from_size.height.saturating_sub(inner_size.height);
+    let from = WindowRect {
+        x: from_pos.x,
+        y: from_pos.y,
+        w: from_size.width as i32,
+        h: from_size.height as i32,
+    };
+
+    let target_maximized = !currently_maximized;
+    let to = if target_maximized {
+        let monitor = win
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| win.primary_monitor().ok().flatten())
+            .ok_or_else(|| "Не удалось определить монитор окна".to_string())?;
+        let work = monitor.work_area();
+        let target = WindowRect {
+            x: work.position.x,
+            y: work.position.y,
+            w: work.size.width as i32,
+            h: work.size.height as i32,
+        };
+        guard.restore = Some(from);
+        target
+    } else {
+        let target = guard.restore.take().unwrap_or_else(|| default_restore_rect(&win));
+        if native_maximized {
+            let _ = win.unmaximize();
+        }
+        target
+    };
+
+    guard.maximized = target_maximized;
+    guard.animating = true;
+    guard.generation += 1;
+    let generation = guard.generation;
+    drop(guard);
+
+    let app_task = app.clone();
+    let state_task = anim_state.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(task_win) = app_task.get_webview_window("main") {
+            animate_window_bounds(&task_win, from, to, deco_w, deco_h).await;
+        }
+        if let Ok(mut st) = state_task.lock() {
+            if st.generation == generation {
+                st.animating = false;
+            }
+        }
+        let _ = app_task.emit("window-maximized-changed", target_maximized);
+    });
+
+    Ok(target_maximized)
 }
 
 #[tauri::command]
-async fn window_is_maximized(app: tauri::AppHandle) -> bool {
+fn window_is_maximized(app: tauri::AppHandle, state: State<'_, WindowAnimState>) -> bool {
+    if let Ok(st) = state.inner.lock() {
+        if st.maximized || st.animating {
+            return st.maximized;
+        }
+    }
     main_window(&app)
         .and_then(|win| win.is_maximized().ok())
         .unwrap_or(false)
@@ -2634,6 +2810,7 @@ pub fn run() {
             token_before_login: std::sync::Mutex::new(None),
         })
         .manage(discord::DiscordRpc::new())
+        .manage(WindowAnimState::default())
         .manage(AgentState {
             api: std::sync::Arc::new(agent_api::AgentApi::new()),
             handle: std::sync::Mutex::new(None),
