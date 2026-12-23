@@ -1,8 +1,19 @@
-import { Play, MusicNotes, Heart, DownloadSimple, Check } from "../../lib/icons";
+import {
+  Play,
+  MusicNotes,
+  Heart,
+  DownloadSimple,
+  Check,
+  FolderOpen,
+  Copy,
+} from "../../lib/icons";
 import { SCTrack } from "../../types/soundcloud";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { usePlayerStore } from "../../stores/playerStore";
 import { useAppStore } from "../../stores/appStore";
+import { showToast } from "../../stores/toastStore";
+import { usePresence } from "../../lib/usePresence";
 import {
   downloadTrack,
   ensureDownloadSubscription,
@@ -47,6 +58,80 @@ export default function TrackRow({
   const isCurrent = currentTrack?.id === track.id;
   const isPlayingThis = isCurrent && isPlaying;
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [downloadMenu, setDownloadMenu] = useState<{
+    x: number;
+    y: number;
+    path: string;
+  } | null>(null);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const downloadMenuPresence = usePresence(downloadMenuOpen, 180);
+  const downloadBtnRef = useRef<HTMLButtonElement>(null);
+  const downloadMenuRef = useRef<HTMLDivElement>(null);
+
+  const downloaded = Boolean(localPath) || download?.state === "done";
+  const downloadedPath = localPath ?? download?.path ?? null;
+
+  // Закрытие меню скачанного трека: клик мимо, Esc.
+  useEffect(() => {
+    if (!downloadMenuOpen) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (downloadMenuRef.current?.contains(target)) return;
+      if (downloadBtnRef.current?.contains(target)) return;
+      setDownloadMenuOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDownloadMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [downloadMenuOpen]);
+
+  const openDownloadMenu = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (downloadMenuOpen) {
+      setDownloadMenuOpen(false);
+      return;
+    }
+    if (!downloadedPath) return;
+    const button = downloadBtnRef.current;
+    if (!button) return;
+    const rect = button.getBoundingClientRect();
+    const menuWidth = 230;
+    const menuHeight = 92;
+    const left = Math.max(
+      8,
+      Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)
+    );
+    const top =
+      rect.bottom + menuHeight + 8 > window.innerHeight
+        ? Math.max(8, rect.top - menuHeight - 6)
+        : rect.bottom + 6;
+    setDownloadMenu({ x: left, y: top, path: downloadedPath });
+    setDownloadMenuOpen(true);
+  };
+
+  const copyDownloadPath = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+      logAction("download_copy_path", { path });
+      showToast({
+        title: "Путь скопирован",
+        message: path,
+        kind: "success",
+        timeout: 3500,
+      });
+    } catch {
+      showToast({
+        title: "Не удалось скопировать путь",
+        kind: "error",
+      });
+    }
+  };
 
   const artwork = track.artwork_url
     ? track.artwork_url.replace("-large", "-t120x120")
@@ -160,10 +245,16 @@ export default function TrackRow({
       <span className="track-duration">{formatDuration(track.duration)}</span>
 
       <button
-        className={`track-download ${download?.state ?? ""}`}
+        ref={downloadBtnRef}
+        className={`track-download ${
+          downloaded ? "downloaded" : download?.state ?? ""
+        }`}
         onClick={(e) => {
           e.stopPropagation();
-          if (localPath) return;
+          if (downloaded) {
+            openDownloadMenu(e);
+            return;
+          }
           logAction("track.download", { id: track.id, title: track.title });
           void downloadTrack(
             track.id,
@@ -173,18 +264,17 @@ export default function TrackRow({
           );
         }}
         title={
-          localPath
-            ? "Скачан — играет из папки загрузок"
+          downloaded
+            ? "Трек скачан — открыть в проводнике или скопировать путь"
             : "Скачать трек"
         }
-        aria-label={localPath ? "Скачан" : "Скачать трек"}
+        aria-label={downloaded ? "Скачан" : "Скачать трек"}
         disabled={
-          Boolean(localPath) ||
-          download?.state === "started" ||
-          download?.state === "progress"
+          !downloaded &&
+          (download?.state === "started" || download?.state === "progress")
         }
       >
-        {download?.state === "done" || localPath ? (
+        {downloaded ? (
           <Check size={16} weight="bold" style={{ color: "var(--success)" }} />
         ) : download?.state === "started" || download?.state === "progress" ? (
           <span className="track-download-percent">{download.percent}%</span>
@@ -196,6 +286,45 @@ export default function TrackRow({
           <DownloadSimple size={16} />
         )}
       </button>
+
+      {downloadMenuPresence.mounted &&
+        downloadMenu &&
+        createPortal(
+          <div
+            ref={downloadMenuRef}
+            className={`track-menu download-path-menu ${
+              downloadMenuPresence.closing ? "closing" : ""
+            }`}
+            style={{ left: downloadMenu.x, top: downloadMenu.y }}
+            role="menu"
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <button
+              type="button"
+              className="track-menu-item"
+              onClick={() => {
+                setDownloadMenuOpen(false);
+                logAction("download_reveal", { path: downloadMenu.path });
+                void window.electronAPI?.openPath?.(downloadMenu.path);
+              }}
+            >
+              <FolderOpen size={15} />
+              <span>Открыть в проводнике</span>
+            </button>
+            <button
+              type="button"
+              className="track-menu-item"
+              onClick={() => {
+                setDownloadMenuOpen(false);
+                void copyDownloadPath(downloadMenu.path);
+              }}
+            >
+              <Copy size={15} />
+              <span>Скопировать путь</span>
+            </button>
+          </div>,
+          document.body
+        )}
 
       <button
         className={`track-like ${liked ? "liked" : ""}`}

@@ -301,13 +301,23 @@
 .track-download.progress,
 .track-download.started,
 .track-download.done,
-.track-download.error {
+.track-download.error,
+.track-download.downloaded {
   opacity: 1;
 }
 
 .track-download:hover {
   background: var(--bg-hover);
   color: var(--accent);
+}
+
+.track-download.downloaded {
+  color: var(--success, #4ade80);
+}
+
+.track-download.downloaded:hover {
+  color: var(--success, #4ade80);
+  background: var(--bg-hover);
 }
 
 .track-download:disabled {
