@@ -34,6 +34,7 @@ import {
   pushDiscordPresence,
   SOUNDWAVE_DOWNLOAD_BUTTON,
 } from "../../lib/discordPresence";
+import { withViewTransition } from "../../lib/viewTransition";
 import { showToast } from "../../stores/toastStore";
 import ThemeEditor from "../ThemeEditor/ThemeEditor";
 import "./SettingsModal.css";
@@ -149,15 +150,7 @@ export default function SettingsModal() {
    */
   const selectTab = (next: TabId) => {
     if (next === tab) return;
-    const switchTab = () => setTab(next);
-    const doc = document as Document & {
-      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
-    };
-    if (doc.startViewTransition && !document.documentElement.classList.contains("no-animations")) {
-      doc.startViewTransition(switchTab);
-    } else {
-      switchTab();
-    }
+    withViewTransition(() => setTab(next), "modal");
   };
 
   /**

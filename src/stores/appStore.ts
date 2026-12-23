@@ -9,6 +9,7 @@ import {
   themeDataId,
 } from "../lib/themes";
 import { logAction } from "../lib/actionLog";
+import { withViewTransition } from "../lib/viewTransition";
 
 export type Theme = string;
 export type View = "home" | "wave" | "search" | "library" | "likes" | "uploads" | "playlist" | "downloads" | "artist" | "track";
@@ -125,7 +126,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   view: "home",
   setView: (view) => {
     logAction("view", { view });
-    set({ view, currentPlaylistId: null, currentArtistId: null });
+    withViewTransition(() =>
+      set({ view, currentPlaylistId: null, currentArtistId: null })
+    );
   },
 
   currentPlaylistId: null,
@@ -133,53 +136,64 @@ export const useAppStore = create<AppState>((set, get) => ({
   currentTrackId: null,
   history: [],
   openTrack: (id) =>
-    set((s) => ({
-      view: "track",
-      currentTrackId: id,
-      currentArtistId: null,
-      history: [
-        ...s.history,
-        { view: s.view, trackId: s.currentTrackId, artistId: s.currentArtistId },
-      ],
-    })),
+    withViewTransition(() =>
+      set((s) => ({
+        view: "track",
+        currentTrackId: id,
+        currentArtistId: null,
+        history: [
+          ...s.history,
+          { view: s.view, trackId: s.currentTrackId, artistId: s.currentArtistId },
+        ],
+      }))
+    ),
   openArtist: (id) =>
-    set((s) => ({
-      view: "artist",
-      currentArtistId: id,
-      currentTrackId: null,
-      history: [
-        ...s.history,
-        { view: s.view, trackId: s.currentTrackId, artistId: s.currentArtistId },
-      ],
-    })),
+    withViewTransition(() =>
+      set((s) => ({
+        view: "artist",
+        currentArtistId: id,
+        currentTrackId: null,
+        history: [
+          ...s.history,
+          { view: s.view, trackId: s.currentTrackId, artistId: s.currentArtistId },
+        ],
+      }))
+    ),
   openPlaylist: (id) =>
-    set((s) => ({
-      view: "playlist",
-      currentPlaylistId: id,
-      currentTrackId: null,
-      currentArtistId: null,
-      history: [
-        ...s.history,
-        {
-          view: s.view,
-          trackId: s.currentTrackId,
-          artistId: s.currentArtistId,
-          playlistId: s.currentPlaylistId,
-        },
-      ],
-    })),
-  goBack: () =>
-    set((s) => {
-      const last = s.history[s.history.length - 1];
-      if (!last) return s;
-      return {
-        view: last.view,
-        currentTrackId: last.trackId,
-        currentArtistId: last.artistId,
-        currentPlaylistId: last.playlistId ?? null,
-        history: s.history.slice(0, -1),
-      };
-    }),
+    withViewTransition(() =>
+      set((s) => ({
+        view: "playlist",
+        currentPlaylistId: id,
+        currentTrackId: null,
+        currentArtistId: null,
+        history: [
+          ...s.history,
+          {
+            view: s.view,
+            trackId: s.currentTrackId,
+            artistId: s.currentArtistId,
+            playlistId: s.currentPlaylistId,
+          },
+        ],
+      }))
+    ),
+  goBack: () => {
+    const state = get();
+    if (state.history.length === 0) return;
+    withViewTransition(() =>
+      set((s) => {
+        const last = s.history[s.history.length - 1];
+        if (!last) return s;
+        return {
+          view: last.view,
+          currentTrackId: last.trackId,
+          currentArtistId: last.artistId,
+          currentPlaylistId: last.playlistId ?? null,
+          history: s.history.slice(0, -1),
+        };
+      })
+    );
+  },
   searchQuery: "",
   setSearchQuery: (searchQuery) => set({ searchQuery }),
 

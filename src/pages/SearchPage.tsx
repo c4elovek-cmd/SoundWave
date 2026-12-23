@@ -7,6 +7,7 @@ import TrackRow from "../components/Track/TrackRow";
 import Card from "../components/Track/Card";
 import "./Pages.css";
 import { errorText } from "../lib/errorText";
+import { withViewTransition } from "../lib/viewTransition";
 import { useNetworkStore } from "../stores/networkStore";
 
 type Tab = "all" | "tracks" | "artists" | "albums" | "playlists";
@@ -60,6 +61,8 @@ export default function SearchPage() {
   const linkTabRef = useRef<string | null>(null);
   /** Номер последнего запроса: ответы устаревших запросов игнорируются. */
   const requestIdRef = useRef(0);
+  /** Предыдущая вкладка: её смена запускает поиск сразу, без задержки ввода. */
+  const tabRef = useRef<Tab>(tab);
 
   // Ctrl+F — фокус в поиск
   useEffect(() => {
@@ -77,6 +80,7 @@ export default function SearchPage() {
     if (debounceRef.current) clearTimeout(debounceRef.current);
 
     if (query.trim().length < 2) {
+      tabRef.current = tab;
       requestIdRef.current += 1;
       setTracks([]);
       setArtists([]);
@@ -85,6 +89,12 @@ export default function SearchPage() {
       setLoading(false);
       setError(null);
       setLinkInfo(null);
+      return;
+    }
+
+    if (tabRef.current !== tab) {
+      tabRef.current = tab;
+      void runSearch(query.trim(), tab);
       return;
     }
 
@@ -245,6 +255,18 @@ export default function SearchPage() {
     }
   };
 
+  const selectTab = (next: Tab) => {
+    if (next === tab) return;
+    withViewTransition(() => {
+      if (query.trim().length >= 2) {
+        setLoading(true);
+        setError(null);
+        setLinkInfo(null);
+      }
+      setTab(next);
+    }, "tab");
+  };
+
   const hasAllResults =
     tracks.length > 0 ||
     artists.length > 0 ||
@@ -296,13 +318,14 @@ export default function SearchPage() {
           <button
             key={t.id}
             className={`search-tab ${tab === t.id ? "active" : ""}`}
-            onClick={() => setTab(t.id)}
+            onClick={() => selectTab(t.id)}
           >
             {t.label}
           </button>
         ))}
       </div>
 
+      <div className="tab-panel">
       {linkInfo && (
         <div className="search-link-hint">
           <MusicNotes size={14} /> {linkInfo}
@@ -356,7 +379,7 @@ export default function SearchPage() {
                     {tracks.length > ALL_TRACKS && (
                       <button
                         className="section-more"
-                        onClick={() => setTab("tracks")}
+                        onClick={() => selectTab("tracks")}
                       >
                         Все
                       </button>
@@ -382,7 +405,7 @@ export default function SearchPage() {
                     {artists.length > ALL_CARDS && (
                       <button
                         className="section-more"
-                        onClick={() => setTab("artists")}
+                        onClick={() => selectTab("artists")}
                       >
                         Все
                       </button>
@@ -410,7 +433,7 @@ export default function SearchPage() {
                     {albums.length > ALL_CARDS && (
                       <button
                         className="section-more"
-                        onClick={() => setTab("albums")}
+                        onClick={() => selectTab("albums")}
                       >
                         Все
                       </button>
@@ -437,7 +460,7 @@ export default function SearchPage() {
                     {playlists.length > ALL_CARDS && (
                       <button
                         className="section-more"
-                        onClick={() => setTab("playlists")}
+                        onClick={() => selectTab("playlists")}
                       >
                         Все
                       </button>
@@ -544,6 +567,7 @@ export default function SearchPage() {
           )}
         </>
       )}
+      </div>
     </div>
   );
 }

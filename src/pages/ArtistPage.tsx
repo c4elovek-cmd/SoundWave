@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { usePresence } from "../lib/usePresence";
+import { withViewTransition } from "../lib/viewTransition";
 import {
   MusicNotes,
   ArrowSquareOut,
@@ -435,6 +436,11 @@ export default function ArtistPage({ artistId }: { artistId: number }) {
     );
   };
 
+  const selectSection = (next: Section) => {
+    if (next === section) return;
+    withViewTransition(() => setSection(next), "tab");
+  };
+
   const sectionHeader = (
     title: string,
     count: number,
@@ -444,7 +450,7 @@ export default function ArtistPage({ artistId }: { artistId: number }) {
     <div className="section-header">
       <h2 className="section-title">{title}</h2>
       {count > preview && (
-        <button className="section-more" onClick={() => setSection(target)}>
+        <button className="section-more" onClick={() => selectSection(target)}>
           Все
         </button>
       )}
@@ -636,13 +642,14 @@ export default function ArtistPage({ artistId }: { artistId: number }) {
                 <button
                   key={item.id}
                   className={`search-tab ${section === item.id ? "active" : ""}`}
-                  onClick={() => setSection(item.id)}
+                  onClick={() => selectSection(item.id)}
                 >
                   {item.label}
                 </button>
               ))}
             </div>
 
+            <div className="tab-panel">
             {section === "all" ? (
               !hasAny ? (
                 emptyBlock(
@@ -745,6 +752,7 @@ export default function ArtistPage({ artistId }: { artistId: number }) {
             ) : (
               emptyBlock("У автора нет репостов")
             )}
+            </div>
           </div>
 
           {relatedArtists.length > 0 && (

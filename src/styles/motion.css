@@ -203,7 +203,65 @@
 
 .page-fade {
   transform-origin: 50% 0;
-  animation: motion-page-in var(--motion-duration-lg) var(--motion-ease-out);
+  view-transition-name: page-content;
+}
+
+/* Смена вкладок и модалок не должна задевать фоновую страницу. */
+.vt-modal .page-fade,
+.vt-tab .page-fade {
+  view-transition-name: none;
+}
+
+/* Имя для панели вкладок появляется только на время перехода вкладки. */
+.vt-tab .tab-panel {
+  view-transition-name: tab-panel;
+}
+
+/* Без View Transitions API оставляем CSS-фолбэк появления страницы. */
+@supports not (view-transition-name: page-content) {
+  .page-fade {
+    animation: motion-page-in var(--motion-duration-lg) var(--motion-ease-out);
+  }
+}
+
+@keyframes motion-vt-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.992);
+  }
+}
+
+@keyframes motion-vt-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+::view-transition-group(page-content),
+::view-transition-group(tab-panel) {
+  animation-duration: var(--motion-duration-md);
+  animation-timing-function: var(--motion-ease-out);
+}
+
+::view-transition-old(page-content),
+::view-transition-old(tab-panel) {
+  overflow: hidden;
+  animation: motion-vt-out 180ms var(--motion-ease-out) both;
+}
+
+::view-transition-new(page-content),
+::view-transition-new(tab-panel) {
+  overflow: hidden;
+  animation: motion-vt-in var(--motion-duration-md) var(--motion-ease-out) both;
 }
 
 /* У страницы своя анимация в старом слое — оставляем одну, общую. */
@@ -552,6 +610,26 @@
 /* --- Уменьшенное движение: тот же вход, но только проявление --------- */
 
 @media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(page-content),
+  ::view-transition-group(tab-panel),
+  ::view-transition-group(settings-modal) {
+    animation-duration: 160ms;
+  }
+
+  ::view-transition-old(page-content),
+  ::view-transition-old(tab-panel),
+  ::view-transition-old(settings-modal) {
+    animation-name: motion-fade-out;
+    animation-duration: 140ms;
+  }
+
+  ::view-transition-new(page-content),
+  ::view-transition-new(tab-panel),
+  ::view-transition-new(settings-modal) {
+    animation-name: motion-fade-in;
+    animation-duration: 160ms;
+  }
+
   .page-fade,
   .queue-panel,
   .lyrics-panel,
