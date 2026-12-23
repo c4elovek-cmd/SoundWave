@@ -1,0 +1,401 @@
+/* ============================================================
+   SoundWave — слой движения
+   Плавное появление панелей, меню, модалок и списков + мягкое
+   масштабирование интерактивных элементов. Только opacity,
+   transform и scale; при prefers-reduced-motion остаётся
+   лёгкое проявление без движения и масштабирования.
+   ============================================================ */
+
+:root {
+  /* Сильные пользовательские кривые: быстрый отклик и мягкое торможение. */
+  --motion-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --motion-duration-xs: 140ms;
+  --motion-duration-sm: 200ms;
+  --motion-duration-md: 260ms;
+  --motion-duration-lg: 300ms;
+}
+
+/* --- Ключевые кадры появления ----------------------------------------- */
+
+@keyframes motion-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes motion-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes motion-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes motion-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes motion-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes motion-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes motion-zoom-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes motion-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* --- Страницы ---------------------------------------------------------- */
+
+.page-fade {
+  transform-origin: 50% 0;
+  animation: motion-page-in var(--motion-duration-md) var(--motion-ease-out);
+}
+
+/* У страницы своя анимация в старом слое — оставляем одну, общую. */
+.page {
+  animation: none;
+}
+
+/* --- Боковые панели: текст песни, очередь ----------------------------- */
+
+.queue-panel,
+.lyrics-panel {
+  transform-origin: 100% 100%;
+  animation: motion-panel-in var(--motion-duration-md) var(--motion-ease-out);
+}
+
+/* --- Всплывающие меню -------------------------------------------------- */
+
+.login-menu {
+  transform-origin: top right;
+  animation: motion-pop-in var(--motion-duration-sm) var(--motion-ease-out);
+}
+
+.track-menu,
+.theme-menu {
+  transform-origin: top left;
+  animation: motion-pop-in var(--motion-duration-sm) var(--motion-ease-out);
+}
+
+.artist-more-menu {
+  transform-origin: top right;
+  animation: motion-pop-in var(--motion-duration-sm) var(--motion-ease-out);
+}
+
+/* --- Модалки, редактор темы, караоке ---------------------------------- */
+
+.settings-backdrop,
+.theme-modal-backdrop {
+  animation: motion-fade-in var(--motion-duration-sm) var(--motion-ease-out);
+}
+
+.settings-modal,
+.theme-modal {
+  transform-origin: center;
+  animation: motion-modal-in var(--motion-duration-lg) var(--motion-ease-out);
+}
+
+.karaoke-fs {
+  animation: motion-zoom-in var(--motion-duration-md) var(--motion-ease-out);
+}
+
+/* --- Плашки и подсказки ------------------------------------------------ */
+
+.toast {
+  transform-origin: bottom right;
+  animation: motion-rise-in var(--motion-duration-sm) var(--motion-ease-out);
+}
+
+.update-banner,
+.offline-banner {
+  transform-origin: top center;
+  animation: motion-pop-in var(--motion-duration-sm) var(--motion-ease-out);
+}
+
+.volume-hint {
+  transform-origin: bottom right;
+  animation: motion-rise-in var(--motion-duration-xs) var(--motion-ease-out);
+}
+
+/* --- Появление карточек, строк и секций ------------------------------- */
+
+.track-row,
+.card,
+.track-card,
+.mood-card,
+.wave-row,
+.related-row,
+.settings-section {
+  animation: motion-item-in var(--motion-duration-sm) var(--motion-ease-out) backwards;
+}
+
+/* --- Плавные переходы масштаба и цвета ------------------------------- */
+
+.btn-accent,
+.btn-ghost,
+.icon-btn,
+.nav-arrow,
+.user-chip,
+.sidebar-toggle,
+.nav-item,
+.playlist-item,
+.search-tab,
+.wave-mode,
+.wave-primary,
+.wave-play,
+.play-btn,
+.ctrl-btn,
+.player-like,
+.card,
+.track-card,
+.mood-card,
+.artist-action,
+.artist-follow-btn,
+.artist-refresh,
+.artist-link,
+.artist-more-menu button,
+.detail-user,
+.section-more,
+.login-menu-item,
+.track-menu-item,
+.theme-menu-item,
+.settings-button,
+.settings-icon-btn,
+.settings-tabs button,
+.settings-style-card,
+.settings-theme-card,
+.settings-channel-item,
+.toast-action,
+.toast-close,
+.track-like,
+.track-download,
+.card-play,
+.big-play,
+.manual-paste {
+  transition:
+    scale 160ms var(--motion-ease-out),
+    transform 160ms var(--motion-ease-out),
+    background-color 180ms var(--motion-ease-out),
+    color 180ms var(--motion-ease-out),
+    border-color 180ms var(--motion-ease-out),
+    box-shadow 220ms var(--motion-ease-out),
+    opacity 180ms var(--motion-ease-out),
+    filter 180ms var(--motion-ease-out);
+}
+
+/* Масштабирование при наведении — только на устройствах с точным
+   указателем и только если пользователь не просил уменьшить движение. */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .icon-btn:not(:disabled):hover,
+  .nav-arrow:not(:disabled):hover,
+  .sidebar-toggle:hover,
+  .toast-close:hover,
+  .track-like:hover,
+  .track-download:not(:disabled):hover {
+    scale: 1.06;
+  }
+
+  .track-like:hover,
+  .track-download:not(:disabled):hover {
+    scale: 1.08;
+  }
+
+  .btn-accent:hover {
+    scale: 1.02;
+  }
+
+  .btn-ghost:hover,
+  .search-tab:hover,
+  .wave-mode:hover,
+  .artist-action:not(:disabled):hover,
+  .artist-follow-btn:not(:disabled):hover,
+  .artist-refresh:not(:disabled):hover,
+  .settings-button:not(:disabled):hover,
+  .settings-icon-btn:not(:disabled):hover,
+  .settings-tabs button:hover {
+    scale: 1.03;
+  }
+
+  .wave-primary:not(:disabled):hover {
+    scale: 1.025;
+  }
+
+  .card:hover,
+  .track-card:hover,
+  .mood-card:hover {
+    scale: 1.025;
+  }
+
+  .user-chip:hover,
+  .detail-user:hover {
+    scale: 1.02;
+  }
+
+  .artist-link:hover {
+    scale: 1.02;
+    transform-origin: left center;
+  }
+
+  .section-more:hover {
+    scale: 1.04;
+  }
+
+  .nav-item:hover,
+  .playlist-item:hover,
+  .login-menu-item:hover,
+  .track-menu-item:hover,
+  .theme-menu-item:hover,
+  .artist-more-menu button:hover,
+  .settings-channel-item:not(:disabled):hover {
+    scale: 1.015;
+  }
+
+  .settings-style-card:hover,
+  .settings-theme-card:hover {
+    scale: 1.015;
+  }
+
+  .toast-action:hover,
+  .manual-paste:hover {
+    scale: 1.03;
+  }
+}
+
+/* Отклик на нажатие: лёгкое «вдавливание» без движения по экрану. */
+@media (prefers-reduced-motion: no-preference) {
+  .btn-ghost:not(:disabled):active,
+  .icon-btn:not(:disabled):active,
+  .nav-arrow:not(:disabled):active,
+  .sidebar-toggle:active,
+  .user-chip:active,
+  .nav-item:active,
+  .playlist-item:active,
+  .search-tab:active,
+  .wave-mode:active,
+  .wave-primary:not(:disabled):active,
+  .artist-action:not(:disabled):active,
+  .artist-follow-btn:not(:disabled):active,
+  .artist-refresh:not(:disabled):active,
+  .detail-user:active,
+  .artist-link:active,
+  .section-more:active,
+  .login-menu-item:active,
+  .track-menu-item:active,
+  .theme-menu-item:active,
+  .artist-more-menu button:active,
+  .settings-button:not(:disabled):active,
+  .settings-tabs button:active,
+  .settings-style-card:active,
+  .settings-theme-card:active,
+  .toast-action:active,
+  .toast-close:active,
+  .track-like:active,
+  .track-download:not(:disabled):active,
+  .manual-paste:active {
+    scale: 0.96;
+  }
+
+  .btn-accent:active,
+  .card:active,
+  .track-card:active,
+  .mood-card:active {
+    scale: 0.98;
+  }
+}
+
+/* --- Уменьшенное движение: тот же вход, но только проявление --------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .page-fade,
+  .queue-panel,
+  .lyrics-panel,
+  .login-menu,
+  .track-menu,
+  .theme-menu,
+  .artist-more-menu,
+  .settings-modal,
+  .theme-modal,
+  .karaoke-fs,
+  .toast,
+  .update-banner,
+  .offline-banner,
+  .volume-hint,
+  .track-row,
+  .card,
+  .track-card,
+  .mood-card,
+  .wave-row,
+  .related-row,
+  .settings-section {
+    animation-name: motion-fade-in;
+  }
+
+  .settings-backdrop,
+  .theme-modal-backdrop {
+    animation-name: motion-fade-in;
+  }
+
+  .settings-backdrop.closing .settings-modal {
+    animation-name: settings-fade-out;
+  }
+}
