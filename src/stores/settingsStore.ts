@@ -54,6 +54,8 @@ export interface SettingsValues {
   resumeOnStart: boolean;
   /** DRM-треки не попадают в волну и очередь — только ручное включение. */
   excludeDrmTracks: boolean;
+  /** Автоматически скачивать лайкнутые треки в папку загрузок. */
+  autoDownloadLikes: boolean;
   /** Приглушать музыку, когда играет другое приложение. */
   duckVolumeEnabled: boolean;
   /** Доля громкости во время приглушения (0.1–1). */
@@ -108,6 +110,7 @@ export const DEFAULTS: SettingsValues = {
   repeatOnStart: "off",
   resumeOnStart: true,
   excludeDrmTracks: true,
+  autoDownloadLikes: false,
   duckVolumeEnabled: false,
   duckVolumeLevel: 0.2,
   fadeEnabled: true,
@@ -213,6 +216,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       repeatOnStart: state.repeatOnStart,
       resumeOnStart: state.resumeOnStart,
       excludeDrmTracks: state.excludeDrmTracks,
+      autoDownloadLikes: state.autoDownloadLikes,
       duckVolumeEnabled: state.duckVolumeEnabled,
       duckVolumeLevel: state.duckVolumeLevel,
       fadeEnabled: state.fadeEnabled,

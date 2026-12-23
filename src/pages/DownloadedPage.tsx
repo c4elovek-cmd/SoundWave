@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { DownloadSimple, FolderOpen, MusicNotes, Play } from "../lib/icons";
 import { usePlayerStore } from "../stores/playerStore";
 import { formatFileSize } from "../lib/localFiles";
 import { logAction } from "../lib/actionLog";
 import { SCTrack } from "../types/soundcloud";
+import { getDownloadArtwork } from "../stores/downloadStore";
+import { useAppStore } from "../stores/appStore";
+import { scApi } from "../lib/soundcloud-api";
 import "./Pages.css";
 
 /** Запись из папки загрузок — то, что отдаёт бэкенд. */
@@ -30,7 +33,7 @@ function hashPath(value: string): number {
  * Артист и название парсим по первому « - » — именно в таком виде
  * файлы пишет кнопка скачивания.
  */
-function entryToTrack(entry: DownloadEntry): SCTrack {
+function entryToTrack(entry: DownloadEntry, artworkUrl: string | null): SCTrack {
   const base = entry.file.replace(/\.mp3$/i, "");
   const dash = base.indexOf(" - ");
   const artist = dash > 0 ? base.slice(0, dash) : "Неизвестный автор";
@@ -45,7 +48,7 @@ function entryToTrack(entry: DownloadEntry): SCTrack {
       full_name: "",
       avatar_url: "",
     },
-    artwork_url: null,
+    artwork_url: artworkUrl,
     waveform_url: "",
     duration: 0,
     genre: null,
@@ -70,8 +73,22 @@ function entryToTrack(entry: DownloadEntry): SCTrack {
  * Играется прямо с диска — работает и без интернета. Артист и название
  * взяты из имени файла, поэтому обложки и статистики здесь нет.
  */
+/** Нормализует «Артист - Название.mp3» для сопоставления с треком. */
+function normalizeFileKey(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\.[a-z0-9]+$/i, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export default function DownloadedPage() {
   const [entries, setEntries] = useState<DownloadEntry[] | null>(null);
+  const [cloudLikes, setCloudLikes] = useState<SCTrack[]>([]);
+  const [brokenArt, setBrokenArt] = useState<Set<string>>(new Set());
+  const likedTracks = useAppStore((s) => s.likedTracks);
+  const uploadedTracks = useAppStore((s) => s.uploadedTracks);
   const play = usePlayerStore((s) => s.play);
 
   const load = useCallback(() => {
@@ -85,7 +102,58 @@ export default function DownloadedPage() {
     load();
   }, [load]);
 
-  const tracks = (entries ?? []).map(entryToTrack);
+  // Для старых скачанных файлов без сохранённых метаданных ищем обложки
+  // среди лайков и загрузок аккаунта.
+  useEffect(() => {
+    if (!useAppStore.getState().isLoggedIn) return;
+    let alive = true;
+    void scApi
+      .getMyLikes(undefined, 200)
+      .then((res) => {
+        if (!alive) return;
+        const list = ((res as any).collection ?? [])
+          .map((item: any) => item?.track ?? item)
+          .filter(
+            (track: any) =>
+              track &&
+              typeof track.id === "number" &&
+              typeof track.title === "string"
+          );
+        setCloudLikes(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const likedArtwork = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const track of [...likedTracks, ...uploadedTracks, ...cloudLikes]) {
+      const url = track.artwork_url;
+      if (!url) continue;
+      const key = normalizeFileKey(
+        `${track.user?.username ?? ""} - ${track.title}`
+      );
+      if (key && !map.has(key)) map.set(key, url);
+    }
+    return map;
+  }, [likedTracks, uploadedTracks, cloudLikes]);
+
+  const artworkByPath = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of entries ?? []) {
+      const stored = getDownloadArtwork(entry.file) ?? getDownloadArtwork(entry.path);
+      const matched = likedArtwork.get(normalizeFileKey(entry.file));
+      const artwork = stored ?? matched ?? null;
+      if (artwork) map.set(entry.path, artwork);
+    }
+    return map;
+  }, [entries, likedArtwork]);
+
+  const tracks = (entries ?? []).map((entry) =>
+    entryToTrack(entry, artworkByPath.get(entry.path) ?? null)
+  );
   const totalSize = (entries ?? []).reduce((sum, entry) => sum + entry.size, 0);
 
   return (
@@ -171,7 +239,23 @@ export default function DownloadedPage() {
 
                 <div className="track-main">
                   <div className="track-art">
-                    <MusicNotes size={18} />
+                    {artworkByPath.get(track.localPath ?? "") &&
+                    !brokenArt.has(track.localPath ?? "") ? (
+                      <img
+                        src={(
+                          artworkByPath.get(track.localPath ?? "") as string
+                        ).replace("-large", "-t120x120")}
+                        alt=""
+                        loading="lazy"
+                        onError={() =>
+                          setBrokenArt((prev) =>
+                            new Set(prev).add(track.localPath ?? "")
+                          )
+                        }
+                      />
+                    ) : (
+                      <MusicNotes size={18} />
+                    )}
                   </div>
                   <div className="track-text">
                     <span

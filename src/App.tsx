@@ -39,6 +39,10 @@ import { pushDiscordPresence } from "./lib/discordPresence";
 import { runtimeName } from "./lib/runtime";
 import { setActionLogEnabled } from "./lib/actionLog";
 import { useSettingsStore } from "./stores/settingsStore";
+import {
+  enqueueAutoDownloads,
+  syncAutoDownloadLikes,
+} from "./stores/downloadStore";
 import { useLyricsStore } from "./stores/lyricsStore";
 import { initNetworkMonitoring, useNetworkStore } from "./stores/networkStore";
 import { initDucking } from "./lib/ducking";
@@ -168,6 +172,37 @@ export default function App() {
     player.setVolume(settings.volume);
     player.setRepeat(settings.repeatOnStart);
     if (settings.shuffleOnStart && !player.isShuffled) player.toggleShuffle();
+  }, []);
+
+  // Автоскачивание любимых треков: следим за новыми лайками и догружаем уже
+  // лайкнутые треки, даже если страница «Мне нравится» ещё не открывалась.
+  useEffect(() => {
+    const maybeSync = () => {
+      if (!useSettingsStore.getState().autoDownloadLikes) return;
+      if (!useAppStore.getState().isLoggedIn) return;
+      void syncAutoDownloadLikes();
+    };
+
+    maybeSync();
+
+    const unsubApp = useAppStore.subscribe((state, prev) => {
+      if (state.isLoggedIn && !prev.isLoggedIn) maybeSync();
+      if (
+        state.likedTracks !== prev.likedTracks &&
+        useSettingsStore.getState().autoDownloadLikes
+      ) {
+        enqueueAutoDownloads(state.likedTracks);
+      }
+    });
+
+    const unsubSettings = useSettingsStore.subscribe((state, prev) => {
+      if (state.autoDownloadLikes && !prev.autoDownloadLikes) maybeSync();
+    });
+
+    return () => {
+      unsubApp();
+      unsubSettings();
+    };
   }, []);
 
   // Продолжение музыки после перезапуска (настройка плеера). Снимок хранит
@@ -649,6 +684,7 @@ export default function App() {
 
         {queueVisible && (
           <div className="queue-panel">
+            <div className="queue-panel-inner">
             <div className="queue-header">
               <span>Очередь</span>
               <button className="icon-btn" onClick={toggleQueue}>
@@ -684,6 +720,7 @@ export default function App() {
                   </button>
                 </div>
               ))}
+            </div>
             </div>
           </div>
         )}

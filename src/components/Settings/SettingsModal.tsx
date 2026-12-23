@@ -944,6 +944,18 @@ export default function SettingsModal() {
             </Row>
 
             <Row
+              label="Автоскачивание любимых треков"
+              hint="Лайкнутые треки автоматически скачиваются в папку загрузок. Уже скачанные пропускаются, DRM-треки скачать нельзя"
+            >
+              <Switch
+                checked={settings.autoDownloadLikes}
+                onChange={(value) => setSetting("autoDownloadLikes", value)}
+                label="Автоскачивание любимых треков"
+                {...middleReset("Автоскачивание любимых треков", "autoDownloadLikes")}
+              />
+            </Row>
+
+            <Row
               label="Приглушать музыку при чужом звуке"
               hint="Когда другое приложение играет звук (звонок, видео, игра), громкость музыки опускается, а после тишины возвращается"
             >

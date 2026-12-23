@@ -30,7 +30,7 @@
 @keyframes motion-page-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.992);
+    transform: translateY(12px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -38,10 +38,26 @@
   }
 }
 
-@keyframes motion-panel-in {
+/* Панель вытекает из правого края: ширина растёт, открывая контент. */
+@keyframes motion-panel-flow {
+  from {
+    width: 0;
+    min-width: 0;
+    margin-right: 0;
+    opacity: 0.4;
+  }
+  to {
+    width: var(--flow-width);
+    min-width: var(--flow-width);
+    margin-right: var(--flow-gap);
+    opacity: 1;
+  }
+}
+
+@keyframes motion-panel-content {
   from {
     opacity: 0;
-    transform: translateX(16px) scale(0.96);
+    transform: translateX(28px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -52,7 +68,18 @@
 @keyframes motion-pop-in {
   from {
     opacity: 0;
-    transform: translateY(-6px) scale(0.94);
+    transform: translateY(-10px) scale(0.82);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes motion-pop-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.82);
   }
   to {
     opacity: 1;
@@ -63,7 +90,7 @@
 @keyframes motion-rise-in {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.95);
+    transform: translateY(18px) scale(0.9);
   }
   to {
     opacity: 1;
@@ -74,7 +101,7 @@
 @keyframes motion-modal-in {
   from {
     opacity: 0;
-    transform: translateY(14px) scale(0.95);
+    transform: translateY(18px) scale(0.9);
   }
   to {
     opacity: 1;
@@ -85,7 +112,7 @@
 @keyframes motion-zoom-in {
   from {
     opacity: 0;
-    transform: scale(0.96);
+    transform: scale(0.92);
   }
   to {
     opacity: 1;
@@ -108,7 +135,7 @@
 
 .page-fade {
   transform-origin: 50% 0;
-  animation: motion-page-in var(--motion-duration-md) var(--motion-ease-out);
+  animation: motion-page-in var(--motion-duration-lg) var(--motion-ease-out);
 }
 
 /* У страницы своя анимация в старом слое — оставляем одну, общую. */
@@ -116,25 +143,58 @@
   animation: none;
 }
 
-/* --- Боковые панели: текст песни, очередь ----------------------------- */
+/* --- Боковые панели: текст песни, очередь -----------------------------
+   Панель раскрывается из правого края, а содержимое вытекает из-за него:
+   ширина анимируется, поэтому основная область плавно уступает место,
+   а не прыгает.                                               */
 
 .queue-panel,
 .lyrics-panel {
+  --flow-width: 300px;
+  --flow-gap: 10px;
+  width: var(--flow-width);
+  min-width: var(--flow-width);
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-end;
+  align-items: stretch;
+  overflow: hidden;
   transform-origin: 100% 100%;
-  animation: motion-panel-in var(--motion-duration-md) var(--motion-ease-out);
+  animation: motion-panel-flow var(--motion-duration-lg) var(--motion-ease-out);
 }
 
-/* --- Всплывающие меню -------------------------------------------------- */
+.lyrics-panel {
+  --flow-width: 340px;
+  --flow-gap: 8px;
+}
+
+.queue-panel-inner,
+.lyrics-panel-inner {
+  width: var(--flow-width);
+  flex: 0 0 var(--flow-width);
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  animation: motion-panel-content var(--motion-duration-md) var(--motion-ease-out);
+}
+
+/* --- Всплывающие меню: растут из угла своей кнопки -------------------- */
 
 .login-menu {
   transform-origin: top right;
   animation: motion-pop-in var(--motion-duration-sm) var(--motion-ease-out);
 }
 
-.track-menu,
-.theme-menu {
+.track-menu {
   transform-origin: top left;
   animation: motion-pop-in var(--motion-duration-sm) var(--motion-ease-out);
+}
+
+.theme-menu {
+  transform-origin: bottom left;
+  animation: motion-pop-up var(--motion-duration-sm) var(--motion-ease-out);
 }
 
 .artist-more-menu {
@@ -369,6 +429,8 @@
   .page-fade,
   .queue-panel,
   .lyrics-panel,
+  .queue-panel-inner,
+  .lyrics-panel-inner,
   .login-menu,
   .track-menu,
   .theme-menu,

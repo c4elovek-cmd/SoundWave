@@ -229,6 +229,7 @@ export default function LyricsPanel() {
 
   return (
     <aside className="lyrics-panel">
+      <div className="lyrics-panel-inner">
       <div className="lyrics-header">
         <div className="lyrics-heading">
           <span>Текст песни</span>
@@ -473,6 +474,7 @@ export default function LyricsPanel() {
           Открыть на Genius
         </button>
       )}
+      </div>
     </aside>
   );
 }
