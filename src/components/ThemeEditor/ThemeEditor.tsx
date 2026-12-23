@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FloppyDisk, Trash, X } from "../../lib/icons";
+import { motionExitDuration } from "../../lib/usePresence";
 import {
   ACCENT_PRESETS,
   CustomTheme,
@@ -22,14 +23,42 @@ export default function ThemeEditor({ initial, onSave, onDelete, onClose }: Them
   const [base, setBase] = useState<ThemeBase>(initial?.base ?? "dark");
   const [accent, setAccent] = useState(normalizeHex(initial?.accent ?? "#ff5500") ?? "#ff5500");
   const [hexInput, setHexInput] = useState(accent);
+  const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const closeWithAnimation = (action: () => void) => {
+    if (closing) return;
+    const ms = motionExitDuration(200);
+    if (ms <= 0) {
+      action();
+      return;
+    }
+    setClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      action();
+    }, ms);
+  };
+
+  const requestClose = () => closeWithAnimation(onClose);
+
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") requestClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, closing]);
 
   const chooseAccent = (value: string) => {
     const normalized = normalizeHex(value);
@@ -49,15 +78,15 @@ export default function ThemeEditor({ initial, onSave, onDelete, onClose }: Them
 
   return (
     <div
-      className="theme-modal-backdrop"
+      className={`theme-modal-backdrop ${closing ? "closing" : ""}`}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <div className="theme-modal" role="dialog" aria-modal="true" aria-label="Своя тема">
         <div className="theme-modal-header">
           <span>{initial ? "Изменить тему" : "Своя тема"}</span>
-          <button className="icon-btn" onClick={onClose} title="Закрыть">
+          <button className="icon-btn" onClick={requestClose} title="Закрыть">
             <X size={16} />
           </button>
         </div>
@@ -151,15 +180,21 @@ export default function ThemeEditor({ initial, onSave, onDelete, onClose }: Them
 
         <div className="theme-modal-actions">
           {initial && onDelete && (
-            <button className="theme-delete" onClick={() => onDelete(initial.id)}>
+            <button
+              className="theme-delete"
+              onClick={() => closeWithAnimation(() => onDelete(initial.id))}
+            >
               <Trash size={14} />
               Удалить
             </button>
           )}
-          <button className="theme-cancel" onClick={onClose}>
+          <button className="theme-cancel" onClick={requestClose}>
             Отмена
           </button>
-          <button className="theme-save" onClick={handleSave}>
+          <button
+            className="theme-save"
+            onClick={() => closeWithAnimation(handleSave)}
+          >
             <FloppyDisk size={15} />
             Сохранить
           </button>

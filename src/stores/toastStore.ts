@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { motionExitDuration } from "../lib/usePresence";
 
 /** Кнопка в плашке — например, «Открыть файл». */
 export interface ToastAction {
@@ -23,6 +24,8 @@ export interface Toast {
    * песню) заваливают экран одинаковыми плашками.
    */
   group?: string;
+  /** Плашка проигрывает анимацию закрытия перед удалением из стора. */
+  closing?: boolean;
 }
 
 interface ToastState {
@@ -85,13 +88,32 @@ export const useToastStore = create<ToastState>((set, get) => ({
     return id;
   },
   dismiss: (id) => {
+    const toast = get().toasts.find((t) => t.id === id);
+    if (!toast || toast.closing) return;
+
     const timer = timers.get(id);
     if (timer) {
       window.clearTimeout(timer);
       timers.delete(id);
     }
 
-    set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
+    const ms = motionExitDuration(180);
+    if (ms <= 0) {
+      set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
+      return;
+    }
+
+    set((state) => ({
+      toasts: state.toasts.map((t) =>
+        t.id === id ? { ...t, closing: true } : t
+      ),
+    }));
+
+    const removeTimer = window.setTimeout(() => {
+      timers.delete(id);
+      set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
+    }, ms);
+    timers.set(id, removeTimer);
   },
 }));
 

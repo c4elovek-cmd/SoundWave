@@ -27,6 +27,74 @@
   }
 }
 
+@keyframes motion-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes motion-panel-flow-out {
+  from {
+    width: var(--flow-width);
+    min-width: var(--flow-width);
+    margin-right: var(--flow-gap);
+    opacity: 1;
+  }
+  to {
+    width: 0;
+    min-width: 0;
+    margin-right: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes motion-panel-content-out {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(28px) scale(0.97);
+  }
+}
+
+@keyframes motion-pop-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.88);
+  }
+}
+
+@keyframes motion-toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(14px) scale(0.94);
+  }
+}
+
+@keyframes motion-modal-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(14px) scale(0.92);
+  }
+}
+
 @keyframes motion-page-in {
   from {
     opacity: 0;
@@ -146,7 +214,7 @@
 /* --- Боковые панели: текст песни, очередь -----------------------------
    Панель раскрывается из правого края, а содержимое вытекает из-за него:
    ширина анимируется, поэтому основная область плавно уступает место,
-   а не прыгает.                                               */
+   а не прыгает. При закрытии панель так же плавно втягивается обратно. */
 
 .queue-panel,
 .lyrics-panel {
@@ -180,6 +248,17 @@
   animation: motion-panel-content var(--motion-duration-md) var(--motion-ease-out);
 }
 
+.queue-panel.closing,
+.lyrics-panel.closing {
+  pointer-events: none;
+  animation: motion-panel-flow-out var(--motion-duration-sm) var(--motion-ease-out) forwards;
+}
+
+.queue-panel.closing .queue-panel-inner,
+.lyrics-panel.closing .lyrics-panel-inner {
+  animation: motion-panel-content-out 180ms var(--motion-ease-out) forwards;
+}
+
 /* --- Всплывающие меню: растут из угла своей кнопки -------------------- */
 
 .login-menu {
@@ -202,6 +281,18 @@
   animation: motion-pop-in var(--motion-duration-sm) var(--motion-ease-out);
 }
 
+.login-menu.closing,
+.track-menu.closing,
+.artist-more-menu.closing {
+  pointer-events: none;
+  animation: motion-pop-out 160ms var(--motion-ease-out) forwards;
+}
+
+.theme-menu.closing {
+  pointer-events: none;
+  animation: motion-pop-up 160ms var(--motion-ease-out) reverse forwards;
+}
+
 /* --- Модалки, редактор темы, караоке ---------------------------------- */
 
 .settings-backdrop,
@@ -215,6 +306,36 @@
   animation: motion-modal-in var(--motion-duration-lg) var(--motion-ease-out);
 }
 
+.settings-backdrop.closing {
+  animation: motion-fade-out 160ms var(--motion-ease-out) forwards;
+}
+
+.settings-backdrop.closing .settings-modal,
+.theme-modal-backdrop.closing .theme-modal {
+  pointer-events: none;
+  animation: motion-modal-out 180ms var(--motion-ease-out) forwards;
+}
+
+.theme-modal-backdrop.closing {
+  animation: motion-fade-out 160ms var(--motion-ease-out) forwards;
+}
+
+@keyframes motion-zoom-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.karaoke-fs.closing {
+  pointer-events: none;
+  animation: motion-zoom-out 180ms var(--motion-ease-out) forwards;
+}
+
 .karaoke-fs {
   animation: motion-zoom-in var(--motion-duration-md) var(--motion-ease-out);
 }
@@ -224,6 +345,11 @@
 .toast {
   transform-origin: bottom right;
   animation: motion-rise-in var(--motion-duration-sm) var(--motion-ease-out);
+}
+
+.toast.closing {
+  pointer-events: none;
+  animation: motion-toast-out 180ms var(--motion-ease-out) forwards;
 }
 
 .update-banner,
@@ -457,7 +583,20 @@
     animation-name: motion-fade-in;
   }
 
-  .settings-backdrop.closing .settings-modal {
-    animation-name: settings-fade-out;
+  .queue-panel.closing,
+  .lyrics-panel.closing,
+  .queue-panel.closing .queue-panel-inner,
+  .lyrics-panel.closing .lyrics-panel-inner,
+  .login-menu.closing,
+  .track-menu.closing,
+  .theme-menu.closing,
+  .artist-more-menu.closing,
+  .toast.closing,
+  .settings-backdrop.closing,
+  .theme-modal-backdrop.closing,
+  .settings-backdrop.closing .settings-modal,
+  .theme-modal-backdrop.closing .theme-modal,
+  .karaoke-fs.closing {
+    animation-name: motion-fade-out;
   }
 }

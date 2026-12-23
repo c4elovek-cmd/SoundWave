@@ -24,7 +24,12 @@ export default function ToastHost() {
               : Info;
 
         return (
-          <div key={toast.id} className={`toast ${toast.kind ?? "info"}`}>
+          <div
+            key={toast.id}
+            className={`toast ${toast.kind ?? "info"} ${
+              toast.closing ? "closing" : ""
+            }`}
+          >
             <Icon size={18} className="toast-icon" weight="fill" />
 
             <div className="toast-body">

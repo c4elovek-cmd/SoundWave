@@ -127,7 +127,7 @@ export default function SettingsModal() {
       return;
     }
     setClosing(true);
-    window.setTimeout(closeSettings, 170);
+    window.setTimeout(closeSettings, 190);
   };
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);

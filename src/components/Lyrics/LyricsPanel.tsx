@@ -31,7 +31,7 @@ const FOCAL_RATIO = 0.45;
 /** Сколько миллисекунд после ручной прокрутки автопрокрутка молчит. */
 const MANUAL_PAUSE_MS = 4000;
 
-export default function LyricsPanel() {
+export default function LyricsPanel({ closing = false }: { closing?: boolean }) {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const duration = usePlayerStore((s) => s.duration);
   const closeLyrics = useAppStore((s) => s.closeLyrics);
@@ -228,7 +228,7 @@ export default function LyricsPanel() {
   };
 
   return (
-    <aside className="lyrics-panel">
+    <aside className={`lyrics-panel ${closing ? "closing" : ""}`}>
       <div className="lyrics-panel-inner">
       <div className="lyrics-header">
         <div className="lyrics-heading">

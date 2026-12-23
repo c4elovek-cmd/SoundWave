@@ -35,6 +35,7 @@ import { usePlayerStore } from "./stores/playerStore";
 import { resetCurrentUserId, setAuthCookies } from "./lib/soundcloud-api";
 import { startAgentBridge } from "./lib/agentBridge";
 import { syncCustomFonts } from "./lib/fonts";
+import { usePresence } from "./lib/usePresence";
 import { pushDiscordPresence } from "./lib/discordPresence";
 import { runtimeName } from "./lib/runtime";
 import { setActionLogEnabled } from "./lib/actionLog";
@@ -82,6 +83,10 @@ export default function App() {
     usePlayerStore();
   const [isAuthRoute, setIsAuthRoute] = useState<"none" | "real" | "manual">("none");
   const [loginMenuOpen, setLoginMenuOpen] = useState(false);
+  const loginMenuPresence = usePresence(loginMenuOpen, 180);
+  const queuePresence = usePresence(queueVisible, 280);
+  const lyricsPresence = usePresence(lyricsVisible, 280);
+  const karaokePresence = usePresence(karaokeFullscreen, 220);
 
   // Определяем, какое окно открыто (главное или окно входа)
   useEffect(() => {
@@ -641,8 +646,12 @@ export default function App() {
                   >
                     Войти
                   </button>
-                  {loginMenuOpen && (
-                    <div className="login-menu">
+                  {loginMenuPresence.mounted && (
+                    <div
+                      className={`login-menu ${
+                        loginMenuPresence.closing ? "closing" : ""
+                      }`}
+                    >
                       <button
                         className="login-menu-item"
                         onClick={() => {
@@ -682,8 +691,10 @@ export default function App() {
           </div>
         </div>
 
-        {queueVisible && (
-          <div className="queue-panel">
+        {queuePresence.mounted && (
+          <div
+            className={`queue-panel ${queuePresence.closing ? "closing" : ""}`}
+          >
             <div className="queue-panel-inner">
             <div className="queue-header">
               <span>Очередь</span>
@@ -725,14 +736,18 @@ export default function App() {
           </div>
         )}
 
-        {lyricsVisible && <LyricsPanel />}
+        {lyricsPresence.mounted && (
+          <LyricsPanel closing={lyricsPresence.closing} />
+        )}
       </div>
 
       <Player />
 
       <ToastHost />
 
-      {karaokeFullscreen && <KaraokeFullscreen />}
+      {karaokePresence.mounted && (
+        <KaraokeFullscreen closing={karaokePresence.closing} />
+      )}
       {settingsOpen && <SettingsModal />}
     </div>
   );

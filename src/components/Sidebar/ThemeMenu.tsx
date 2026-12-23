@@ -1,5 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
+import { motionExitDuration } from "../../lib/usePresence";
 import { PencilSimple, Plus, Sliders } from "../../lib/icons";
 import { BUILTIN_THEMES, CustomTheme, themeDataId } from "../../lib/themes";
 import { useAppStore } from "../../stores/appStore";
@@ -21,8 +28,53 @@ interface Props {
  */
 export default function ThemeMenu({ anchor, onClose, onEditTheme }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const [closing, setClosing] = useState(false);
   const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
   const { theme, setTheme, customThemes, openSettings } = useAppStore();
+
+  const requestClose = useCallback(() => {
+    if (closing) return;
+    const ms = motionExitDuration(180);
+    if (ms <= 0) {
+      onClose();
+      return;
+    }
+    setClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      onClose();
+    }, ms);
+  }, [closing, onClose]);
+
+  const closeAndRun = useCallback(
+    (action: () => void) => {
+      if (closing) return;
+      const ms = motionExitDuration(180);
+      if (ms <= 0) {
+        onClose();
+        action();
+        return;
+      }
+      setClosing(true);
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        onClose();
+        action();
+      }, ms);
+    },
+    [closing, onClose]
+  );
+
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    },
+    []
+  );
 
   // Позиция: над кнопкой, по её левому краю; не вылезаем за окно.
   useLayoutEffect(() => {
@@ -43,30 +95,31 @@ export default function ThemeMenu({ anchor, onClose, onEditTheme }: Props) {
       const target = e.target as Node;
       if (ref.current?.contains(target)) return;
       if (anchor.contains(target)) return;
-      onClose();
+      requestClose();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") requestClose();
     };
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey);
-    window.addEventListener("blur", onClose);
+    window.addEventListener("blur", requestClose);
     return () => {
       window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", onClose);
+      window.removeEventListener("blur", requestClose);
     };
-  }, [anchor, onClose]);
+  }, [anchor, requestClose]);
 
   const pick = (id: string) => {
+    if (closing) return;
     setTheme(id);
-    onClose();
+    requestClose();
   };
 
   return createPortal(
     <div
       ref={ref}
-      className="theme-menu"
+      className={`theme-menu ${closing ? "closing" : ""}`}
       role="menu"
       aria-label="Тема оформления"
       style={
@@ -117,10 +170,7 @@ export default function ThemeMenu({ anchor, onClose, onEditTheme }: Props) {
             </button>
             <button
               className="theme-edit-btn"
-              onClick={() => {
-                onClose();
-                onEditTheme(t);
-              }}
+              onClick={() => closeAndRun(() => onEditTheme(t))}
               title="Изменить тему"
               aria-label={`Изменить тему ${t.name}`}
             >
@@ -132,10 +182,7 @@ export default function ThemeMenu({ anchor, onClose, onEditTheme }: Props) {
 
       <button
         className="theme-menu-item"
-        onClick={() => {
-          onClose();
-          onEditTheme("new");
-        }}
+        onClick={() => closeAndRun(() => onEditTheme("new"))}
       >
         <span className="theme-menu-icon">
           <Plus size={16} />
@@ -147,10 +194,7 @@ export default function ThemeMenu({ anchor, onClose, onEditTheme }: Props) {
 
       <button
         className="theme-menu-item"
-        onClick={() => {
-          onClose();
-          openSettings();
-        }}
+        onClick={() => closeAndRun(openSettings)}
         title="Все настройки: шрифты, плеер, Discord, API"
       >
         <span className="theme-menu-icon">

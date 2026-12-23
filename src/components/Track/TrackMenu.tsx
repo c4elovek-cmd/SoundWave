@@ -1,5 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
+import { motionExitDuration } from "../../lib/usePresence";
 import {
   Play,
   ArrowLineUp,
@@ -37,7 +44,33 @@ interface Props {
  */
 export default function TrackMenu({ track, queue, x, y, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const [closing, setClosing] = useState(false);
   const [pos, setPos] = useState({ left: x, top: y });
+
+  const requestClose = useCallback(() => {
+    if (closing) return;
+    const ms = motionExitDuration(180);
+    if (ms <= 0) {
+      onClose();
+      return;
+    }
+    setClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      onClose();
+    }, ms);
+  }, [closing, onClose]);
+
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    },
+    []
+  );
   const likedTracks = useAppStore((s) => s.likedTracks);
   const toggleLike = useAppStore((s) => s.toggleLike);
   const openTrack = useAppStore((s) => s.openTrack);
@@ -59,23 +92,39 @@ export default function TrackMenu({ track, queue, x, y, onClose }: Props) {
   // Закрытие: клик мимо, Esc, прокрутка, потеря фокуса окна.
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose();
+      if (!ref.current?.contains(e.target as Node)) requestClose();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") requestClose();
     };
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey);
-    window.addEventListener("blur", onClose);
+    window.addEventListener("blur", requestClose);
     return () => {
       window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", onClose);
+      window.removeEventListener("blur", requestClose);
     };
-  }, [onClose]);
+  }, [requestClose]);
 
-  const run = (action: () => void) => {
-    onClose();
+  const run = (action: () => void, afterClose = false) => {
+    if (closing) return;
+    if (afterClose) {
+      const ms = motionExitDuration(180);
+      if (ms <= 0) {
+        onClose();
+        action();
+        return;
+      }
+      setClosing(true);
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        onClose();
+        action();
+      }, ms);
+      return;
+    }
+    requestClose();
     action();
   };
 
@@ -121,7 +170,12 @@ export default function TrackMenu({ track, queue, x, y, onClose }: Props) {
   const url = trackUrl(track);
 
   return createPortal(
-    <div className="track-menu" ref={ref} style={pos} onContextMenu={(e) => e.preventDefault()}>
+    <div
+      className={`track-menu ${closing ? "closing" : ""}`}
+      ref={ref}
+      style={pos}
+      onContextMenu={(e) => e.preventDefault()}
+    >
       {items.map((item) => (
         <button
           key={item.label}
@@ -142,7 +196,7 @@ export default function TrackMenu({ track, queue, x, y, onClose }: Props) {
           run(() => {
             logAction("menu_open_track", { id: track.id });
             openTrack(track.id);
-          })
+          }, true)
         }
       >
         <MusicNotes size={15} />
@@ -155,7 +209,7 @@ export default function TrackMenu({ track, queue, x, y, onClose }: Props) {
         onClick={() =>
           run(() => {
             if (track.user?.id) openArtist(track.user.id);
-          })
+          }, true)
         }
       >
         <User size={15} />

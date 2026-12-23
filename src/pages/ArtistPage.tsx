@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { usePresence } from "../lib/usePresence";
 import {
   MusicNotes,
   ArrowSquareOut,
@@ -73,11 +74,33 @@ export default function ArtistPage({ artistId }: { artistId: number }) {
   const [stationLoading, setStationLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const morePresence = usePresence(moreOpen, 180);
+  const moreRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onDown, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [moreOpen]);
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setError(null);
+    setMoreOpen(false);
     setSection("all");
     setArtist(null);
     setTracks([]);
@@ -502,41 +525,46 @@ export default function ArtistPage({ artistId }: { artistId: number }) {
                 Поделиться
               </button>
 
-              <details className="artist-more">
-                <summary
+              <div className="artist-more" ref={moreRef}>
+                <button
+                  type="button"
                   className="btn-ghost artist-action artist-more-btn"
                   title="Ещё"
                   aria-label="Ещё"
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen((value) => !value)}
                 >
                   <Ellipsis size={18} />
-                </summary>
-                <div className="artist-more-menu">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.currentTarget
-                        .closest("details")
-                        ?.removeAttribute("open");
-                      openSoundCloud();
-                    }}
+                </button>
+                {morePresence.mounted && (
+                  <div
+                    className={`artist-more-menu ${
+                      morePresence.closing ? "closing" : ""
+                    }`}
                   >
-                    <ArrowSquareOut size={15} />
-                    Открыть на SoundCloud
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.currentTarget
-                        .closest("details")
-                        ?.removeAttribute("open");
-                      void copyArtistLink();
-                    }}
-                  >
-                    <LinkSimple size={15} />
-                    Скопировать ссылку
-                  </button>
-                </div>
-              </details>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        openSoundCloud();
+                      }}
+                    >
+                      <ArrowSquareOut size={15} />
+                      Открыть на SoundCloud
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        void copyArtistLink();
+                      }}
+                    >
+                      <LinkSimple size={15} />
+                      Скопировать ссылку
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

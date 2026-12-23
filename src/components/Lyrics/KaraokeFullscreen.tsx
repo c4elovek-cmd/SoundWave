@@ -30,7 +30,11 @@ import "./KaraokeFullscreen.css";
 const MIN_SIZE = 32;
 const MAX_SIZE = 96;
 
-export default function KaraokeFullscreen() {
+export default function KaraokeFullscreen({
+  closing = false,
+}: {
+  closing?: boolean;
+}) {
   const closeKaraoke = useAppStore((s) => s.closeKaraokeFullscreen);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const duration = usePlayerStore((s) => s.duration);
@@ -239,7 +243,10 @@ export default function KaraokeFullscreen() {
   const showStatus = timedLines.length === 0;
 
   return createPortal(
-    <div className="karaoke-fs" style={{ fontFamily: fontStackValue }}>
+    <div
+      className={`karaoke-fs ${closing ? "closing" : ""}`}
+      style={{ fontFamily: fontStackValue }}
+    >
       <div
         className="karaoke-fs-bg"
         style={artwork ? { backgroundImage: `url(${artwork})` } : undefined}
