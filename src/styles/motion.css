@@ -607,6 +607,34 @@
   }
 }
 
+/* --- Плавное разворачивание/восстановление окна -----------------------
+   На 300 мс анимации окна снимаем дорогие для перерисовки эффекты:
+   backdrop blur, дрейф фона и канвас визуализатора.                     */
+
+.window-animating .app-shell::before {
+  animation: none;
+}
+
+.window-animating .visualizer-canvas {
+  visibility: hidden;
+}
+
+.window-animating .sidebar,
+.window-animating .app-main,
+.window-animating .player-bar,
+.window-animating .player-empty,
+.window-animating .queue-panel,
+.window-animating .lyrics-panel,
+.window-animating .hero,
+.window-animating .login-menu,
+.window-animating .track-menu,
+.window-animating .theme-menu,
+.window-animating .settings-modal,
+.window-animating .theme-modal {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 /* --- Уменьшенное движение: тот же вход, но только проявление --------- */
 
 @media (prefers-reduced-motion: reduce) {

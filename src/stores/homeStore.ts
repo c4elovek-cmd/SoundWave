@@ -73,7 +73,10 @@ export const useHomeStore = create<HomeState>((set, get) => ({
         const items = (results[0].value as any).collection ?? [];
         const tracks: SCTrack[] = items.map((i: any) => i.track ?? i).filter(Boolean);
         set({ recommended: tracks });
-        setLikedTracks(tracks);
+        // Не затираем полный кэш лайков (для офлайна) двадцатью треками главной.
+        if (useAppStore.getState().likedTracks.length === 0) {
+          setLikedTracks(tracks);
+        }
       }
       if (results[1].status === "fulfilled") {
         set({ artists: (results[1].value as any).collection ?? [] });

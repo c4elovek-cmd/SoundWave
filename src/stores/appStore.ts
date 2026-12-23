@@ -90,6 +90,40 @@ interface AppState {
   setAppInfo: (version: string, runtime: string) => void;
 }
 
+const LIKED_CACHE_KEY = "sw-liked-tracks-cache";
+
+/** Кэш лайков для офлайн-режима: «Мне нравится» работает без сети. */
+function loadCachedLikedTracks(): SCTrack[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(LIKED_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (track): track is SCTrack =>
+        Boolean(
+          track &&
+            typeof track.id === "number" &&
+            typeof track.title === "string" &&
+            track.user &&
+            typeof track.user.id === "number"
+        )
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveCachedLikedTracks(tracks: SCTrack[]): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(LIKED_CACHE_KEY, JSON.stringify(tracks.slice(0, 500)));
+  } catch {
+    /* localStorage может быть недоступен или переполнен — не критично */
+  }
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   theme: "dark",
   customThemes: loadCustomThemes(),
@@ -199,7 +233,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   isLoggedIn: false,
   currentUser: null,
-  setLoggedIn: (isLoggedIn, currentUser) =>
+  setLoggedIn: (isLoggedIn, currentUser) => {
+    if (!isLoggedIn) saveCachedLikedTracks([]);
     set(
       isLoggedIn
         ? { isLoggedIn, currentUser }
@@ -213,9 +248,10 @@ export const useAppStore = create<AppState>((set, get) => ({
             playlists: [],
             likeError: null,
           }
-    ),
+    );
+  },
 
-  likedTracks: [],
+  likedTracks: loadCachedLikedTracks(),
   pendingLikes: [],
   uploadedTracks: [],
   playlists: [],
@@ -225,7 +261,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       // сохраняем его, иначе он пропадёт из «Мне нравится».
       const known = new Set(likedTracks.map((x) => x.id));
       const pending = s.pendingLikes.filter((x) => !known.has(x.id));
-      return { likedTracks: [...pending, ...likedTracks], pendingLikes: pending };
+      const next = [...pending, ...likedTracks];
+      saveCachedLikedTracks(next);
+      return { likedTracks: next, pendingLikes: pending };
     }),
   setUploadedTracks: (uploadedTracks) => set({ uploadedTracks }),
   setPlaylists: (playlists) => set({ playlists }),
@@ -269,6 +307,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? prev.pendingLikes
           : [track, ...prev.pendingLikes],
     }));
+    saveCachedLikedTracks(get().likedTracks);
   },
 
   sidebarCollapsed: false,

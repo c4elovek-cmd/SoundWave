@@ -231,6 +231,8 @@ export function createTauriBridge(): Window["electronAPI"] {
     // --- Сеть и прокси ---
     // Адрес хранится в конфиге бэкенда, а не в настройках интерфейса:
     // клиенты собираются на стороне Rust.
+    checkNetwork: () =>
+      invoke<{ internet: boolean; soundcloud: boolean }>("check_network"),
     getProxyUrl: () => invoke<string>("get_proxy_url"),    setProxyUrl: (url: string) =>
       invoke<boolean>("set_proxy_url", { url }).then(
         (ok) => ({ ok }),
@@ -438,6 +440,8 @@ export function createTauriBridge(): Window["electronAPI"] {
     windowClose: () => invoke<boolean>("window_close"),
     onWindowMaximizedChanged: (callback: (value: boolean) => void) =>
       subscribe<boolean>("window-maximized-changed", callback),
+    onWindowAnimatingChanged: (callback: (value: boolean) => void) =>
+      subscribe<boolean>("window-animating", callback),
     /** Окно получило или потеряло фокус — интерфейс ставит анимации на паузу. */
     onWindowFocusChanged: (callback: (focused: boolean) => void) =>
       subscribe<boolean>("window-focus", callback),

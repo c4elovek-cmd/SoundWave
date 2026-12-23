@@ -3,9 +3,23 @@ import { logAction } from "../lib/actionLog";
 
 type ReconnectCallback = () => void;
 
+/**
+ * Причина недоступности приложения:
+ * - none — SoundCloud доступен;
+ * - internet — нет подключения к интернету вообще;
+ * - soundcloud — интернет есть, но SoundCloud не отвечает (блокировка/DPI).
+ */
+export type NetworkOutage = "none" | "internet" | "soundcloud";
+
 interface NetworkState {
-  /** Есть ли подключение к интернету прямо сейчас. */
+  /** Доступен ли SoundCloud — основное «онлайн» для приложения. */
   isOnline: boolean;
+  /** Есть ли вообще выход в интернет. */
+  internetAvailable: boolean;
+  /** Отвечает ли SoundCloud (сайт, API, CDN). */
+  soundcloudAvailable: boolean;
+  /** Причина, если SoundCloud недоступен. */
+  outage: NetworkOutage;
   /**
    * Было ли отключение недавно.
    * Нужно для показа зелёной плашки «Подключение восстановлено»,
@@ -14,120 +28,227 @@ interface NetworkState {
   wasOffline: boolean;
   /** Время последнего отключения (мс). */
   disconnectedAt: number | null;
-  /** Проверяется ли соединение прямо сейчас (по кнопке «Проверить сеть»). */
+  /** Время последней завершённой проверки (мс). */
+  lastCheckedAt: number | null;
+  /** Проверяется ли соединение прямо сейчас. */
   isChecking: boolean;
-  /** Принудительная проверка сети с пингом. */
+  /** Принудительная проверка сети: интернет + доступность SoundCloud. */
   checkConnectivity: () => Promise<boolean>;
-  /** Подписка на восстановление сети (для автообновления страниц). */
+  /** Подписка на восстановление доступа к SoundCloud. */
   onReconnect: (cb: ReconnectCallback) => () => void;
-  /** Установить текущий статус сети. */
+  /** Установить статус (используется событиями браузера offline/online). */
   setOnline: (online: boolean) => void;
 }
+
+const GENERAL_URLS = [
+  "https://www.msftconnecttest.com/connecttest.txt",
+  "https://ya.ru/favicon.ico",
+  "https://connectivitycheck.gstatic.com/generate_204",
+];
+
+const SOUNDCLOUD_URLS = [
+  "https://soundcloud.com/favicon.ico",
+  "https://a-v2.sndcdn.com/assets/images/sc-icons/favicon-2cadd14bdb.ico",
+  "https://api-v2.soundcloud.com/",
+];
 
 const reconnectListeners = new Set<ReconnectCallback>();
 let restoreTimer: number | null = null;
 let pollTimer: number | null = null;
+let checkInFlight: Promise<boolean> | null = null;
 
-export const useNetworkStore = create<NetworkState>((set, get) => ({
-  isOnline: typeof navigator !== "undefined" ? navigator.onLine : true,
-  wasOffline: false,
-  disconnectedAt: null,
-  isChecking: false,
+function probeUrls(urls: string[]): Promise<boolean> {
+  if (typeof fetch === "undefined") return Promise.resolve(true);
 
-  setOnline: (online: boolean) => {
-    const prev = get().isOnline;
-    if (prev === online) return;
-
-    if (!online) {
-      logAction("network_offline", { time: Date.now() });
-      if (restoreTimer) {
-        clearTimeout(restoreTimer);
-        restoreTimer = null;
-      }
-      set({ isOnline: false, disconnectedAt: Date.now(), wasOffline: true });
-
-      // Когда оффлайн, периодически проверяем сеть лёгким запросом,
-      // если Windows не прислала событие 'online'
-      if (!pollTimer) {
-        pollTimer = window.setInterval(() => {
-          if (!get().isOnline) {
-            void get().checkConnectivity();
-          } else if (pollTimer) {
-            clearInterval(pollTimer);
-            pollTimer = null;
-          }
-        }, 8000);
-      }
-    } else {
-      logAction("network_online", { time: Date.now() });
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      set({ isOnline: true });
-
-      // Уведомляем страницы и плеер о возвращении сети
-      reconnectListeners.forEach((cb) => {
-        try {
-          cb();
-        } catch (e) {
-          console.error("Ошибка обработчика восстановления сети:", e);
-        }
-      });
-
-      // Плашка «Подключение восстановлено» висит 3.5 секунды и плавно уходит
-      if (restoreTimer) clearTimeout(restoreTimer);
-      restoreTimer = window.setTimeout(() => {
-        set({ wasOffline: false, disconnectedAt: null });
-        restoreTimer = null;
-      }, 3500);
-    }
-  },
-
-  checkConnectivity: async () => {
-    set({ isChecking: true });
+  const probe = async (url: string): Promise<boolean> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4500);
     try {
-      // Проверяем реальное соединение через HEAD-запрос с коротким таймаутом
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
-
-      // HEAD-запрос на CDN SoundCloud: ответ no-cors непрозрачный, но
-      // успешное завершение означает, что интернет и домен доступны.
-      const ok = await fetch("https://a-v2.sndcdn.com/assets/images/sc-icons/favicon-2cadd14bdb.ico", {
-        method: "HEAD",
+      await fetch(url, {
+        method: "GET",
         mode: "no-cors",
-        cache: "no-cache",
+        cache: "no-store",
         signal: controller.signal,
-      })
-        .then(() => true)
-        .catch(() => false);
-
-      clearTimeout(timer);
-
-      // Не снимаем флаг офлайна, если тест выполнялся, когда приложение уже
-      // было онлайн: иначе фоновые проверки генерируют ложное восстановление.
-      if (!ok) {
-        get().setOnline(false);
-      } else if (!get().isOnline) {
-        get().setOnline(true);
-      }
-
-      set({ isChecking: false });
-      return ok;
+      });
+      return true;
     } catch {
-      get().setOnline(false);
-      set({ isChecking: false });
       return false;
+    } finally {
+      window.clearTimeout(timer);
     }
-  },
+  };
 
-  onReconnect: (cb: ReconnectCallback) => {
-    reconnectListeners.add(cb);
-    return () => {
-      reconnectListeners.delete(cb);
+  return Promise.all(urls.map(probe)).then((results) => results.some(Boolean));
+}
+
+interface CheckResult {
+  internet: boolean;
+  soundcloud: boolean;
+}
+
+async function probeNetwork(): Promise<CheckResult> {
+  const api = typeof window !== "undefined" ? window.electronAPI : undefined;
+  if (api?.checkNetwork) {
+    try {
+      const result = await api.checkNetwork();
+      if (
+        result &&
+        typeof result.internet === "boolean" &&
+        typeof result.soundcloud === "boolean"
+      ) {
+        return result;
+      }
+    } catch {
+      /* фолбэк на fetch из renderer */
+    }
+  }
+
+  const [general, soundcloud] = await Promise.all([
+    probeUrls(GENERAL_URLS),
+    probeUrls(SOUNDCLOUD_URLS),
+  ]);
+  return {
+    internet: general || soundcloud,
+    soundcloud,
+  };
+}
+
+const initialOnline =
+  typeof navigator !== "undefined" ? navigator.onLine : true;
+
+export const useNetworkStore = create<NetworkState>((set, get) => {
+  const applyOnline = () => {
+    const wasOnline = get().isOnline;
+    set({
+      isOnline: true,
+      internetAvailable: true,
+      soundcloudAvailable: true,
+      outage: "none",
+    });
+
+    if (wasOnline) return;
+
+    logAction("network_online", { time: Date.now() });
+
+    // Уведомляем страницы и плеер о возвращении сети.
+    reconnectListeners.forEach((cb) => {
+      try {
+        cb();
+      } catch (e) {
+        console.error("Ошибка обработчика восстановления сети:", e);
+      }
+    });
+
+    // Плашка «Подключение восстановлено» висит 3.5 секунды и плавно уходит.
+    if (restoreTimer) window.clearTimeout(restoreTimer);
+    set({ wasOffline: true });
+    restoreTimer = window.setTimeout(() => {
+      set({ wasOffline: false, disconnectedAt: null });
+      restoreTimer = null;
+    }, 3500);
+  };
+
+  const applyOffline = (
+    internet: boolean,
+    outage: Exclude<NetworkOutage, "none">
+  ) => {
+    const wasOnline = get().isOnline;
+    const updates = {
+      isOnline: false,
+      internetAvailable: internet,
+      soundcloudAvailable: false,
+      outage,
     };
-  },
-}));
+
+    if (wasOnline) {
+      logAction("network_offline", { time: Date.now(), reason: outage });
+      if (restoreTimer) {
+        window.clearTimeout(restoreTimer);
+        restoreTimer = null;
+      }
+      set({ ...updates, disconnectedAt: Date.now(), wasOffline: true });
+    } else {
+      set(updates);
+    }
+  };
+
+  return {
+    isOnline: initialOnline,
+    internetAvailable: initialOnline,
+    soundcloudAvailable: initialOnline,
+    outage: initialOnline ? "none" : "internet",
+    wasOffline: false,
+    disconnectedAt: null,
+    lastCheckedAt: null,
+    isChecking: false,
+
+    setOnline: (online: boolean) => {
+      if (online) {
+        applyOnline();
+      } else {
+        applyOffline(false, "internet");
+      }
+    },
+
+    checkConnectivity: async () => {
+      if (checkInFlight) return checkInFlight;
+
+      set({ isChecking: true });
+      checkInFlight = (async () => {
+        let result: CheckResult = { internet: false, soundcloud: false };
+        try {
+          result = await probeNetwork();
+        } catch {
+          /* оба флага остаются false */
+        }
+
+        const soundcloud = result.soundcloud;
+        const internet = result.internet || soundcloud;
+
+        if (soundcloud) {
+          applyOnline();
+        } else {
+          applyOffline(internet, internet ? "soundcloud" : "internet");
+        }
+
+        set({ isChecking: false, lastCheckedAt: Date.now() });
+        return soundcloud;
+      })();
+
+      try {
+        return await checkInFlight;
+      } finally {
+        checkInFlight = null;
+      }
+    },
+
+    onReconnect: (cb: ReconnectCallback) => {
+      reconnectListeners.add(cb);
+      return () => {
+        reconnectListeners.delete(cb);
+      };
+    },
+  };
+});
+
+function schedulePoll(): void {
+  if (typeof window === "undefined") return;
+  if (pollTimer !== null) {
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+
+  const delay = useNetworkStore.getState().isOnline ? 30_000 : 8_000;
+  pollTimer = window.setTimeout(async () => {
+    pollTimer = null;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      schedulePoll();
+      return;
+    }
+    await useNetworkStore.getState().checkConnectivity().catch(() => false);
+    schedulePoll();
+  }, delay);
+}
 
 let initialized = false;
 
@@ -141,8 +262,6 @@ export function initNetworkMonitoring(): () => void {
   initialized = true;
 
   const handleOnline = () => {
-    // navigator.onLine сообщает только о сетевом интерфейсе — проверяем,
-    // что доступен сам интернет, прежде чем снимать режим офлайна.
     void useNetworkStore.getState().checkConnectivity();
   };
 
@@ -153,21 +272,34 @@ export function initNetworkMonitoring(): () => void {
   window.addEventListener("online", handleOnline);
   window.addEventListener("offline", handleOffline);
 
-  // Когда окно снова получает фокус — перепроверяем сеть
+  // При фокусе проверяем сеть, но не чаще раза в 10 секунд.
   const handleFocus = () => {
-    if (!navigator.onLine) {
-      useNetworkStore.getState().setOnline(false);
-    } else if (!useNetworkStore.getState().isOnline) {
-      void useNetworkStore.getState().checkConnectivity();
-    }
+    const state = useNetworkStore.getState();
+    if (Date.now() - (state.lastCheckedAt ?? 0) < 10_000) return;
+    void state.checkConnectivity();
   };
 
   window.addEventListener("focus", handleFocus);
+
+  // Первичная проверка: определяем, есть ли интернет и доступен ли SoundCloud.
+  void useNetworkStore
+    .getState()
+    .checkConnectivity()
+    .catch(() => false)
+    .finally(schedulePoll);
 
   return () => {
     window.removeEventListener("online", handleOnline);
     window.removeEventListener("offline", handleOffline);
     window.removeEventListener("focus", handleFocus);
+    if (pollTimer !== null) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (restoreTimer !== null) {
+      window.clearTimeout(restoreTimer);
+      restoreTimer = null;
+    }
     initialized = false;
   };
 }

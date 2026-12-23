@@ -10,6 +10,7 @@ import TrackRow from "../components/Track/TrackRow";
 import "./Pages.css";
 import { errorText } from "../lib/errorText";
 import { useNetworkStore } from "../stores/networkStore";
+import { showToast } from "../stores/toastStore";
 
 type Mode = "likes" | "uploads";
 
@@ -20,6 +21,7 @@ interface Props {
 export default function LibraryPage({ mode }: Props) {
   const { isLoggedIn, currentUser, setLikedTracks, setUploadedTracks } = useAppStore();
   const { play } = usePlayerStore();
+  const isOnline = useNetworkStore((s) => s.isOnline);
   const [tracks, setTracks] = useState<SCTrack[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +50,15 @@ export default function LibraryPage({ mode }: Props) {
     }
     setLoading(true);
     setError(null);
+
+    // Офлайн: «Мне нравится» показываем из кэша, без запроса в сеть.
+    if (mode === "likes" && !useNetworkStore.getState().isOnline) {
+      setTracks(useAppStore.getState().likedTracks);
+      setNextHref(null);
+      setLoading(false);
+      return;
+    }
+
     try {
       // limit=100 — SoundCloud отдаёт максимум ~100 лайков за раз,
       // а счётчик likes_count может быть больше (часть лайков API не отдаёт)
@@ -68,6 +79,15 @@ export default function LibraryPage({ mode }: Props) {
         setUploadedTracks(list);
       }
     } catch (e) {
+      if (mode === "likes") {
+        const cached = useAppStore.getState().likedTracks;
+        if (cached.length > 0) {
+          setTracks(cached);
+          setNextHref(null);
+          setLoading(false);
+          return;
+        }
+      }
       setError(errorText(e, "Ошибка загрузки"));
     } finally {
       setLoading(false);
@@ -163,6 +183,32 @@ export default function LibraryPage({ mode }: Props) {
 
   const batch = useDownloadStore((s) => s.batch);
 
+  const handlePlayAll = () => {
+    if (!isOnline) {
+      const store = useDownloadStore.getState();
+      const playable = tracks.filter((track) =>
+        Boolean(
+          store.known[track.id] ||
+            track.localPath ||
+            store.downloads[track.id]?.state === "done"
+        )
+      );
+      if (playable.length === 0) {
+        showToast({
+          group: "offline-unavailable",
+          kind: "info",
+          title: "Ты не скачал треки из этого списка",
+          message: "Без интернета можно слушать только скачанные треки",
+          timeout: 3500,
+        });
+        return;
+      }
+      play(playable[0], playable, 0);
+      return;
+    }
+    play(tracks[0], tracks, 0);
+  };
+
   if (!isLoggedIn) {
     return (
       <div className="page">
@@ -204,6 +250,11 @@ export default function LibraryPage({ mode }: Props) {
               SoundCloud не отдаёт {currentUser.likes_count - tracks.length} скрытых лайков
             </div>
           )}
+        {!isOnline && tracks.length > 0 && (
+          <div className="page-subtitle" style={{ opacity: 0.75, marginTop: 2 }}>
+            Без интернета доступны только скачанные треки — остальные подсвечены серым
+          </div>
+        )}
       </div>
 
       {loading && (
@@ -245,23 +296,25 @@ export default function LibraryPage({ mode }: Props) {
           <div className="playlist-actions">
             <button
               className="big-play"
-              onClick={() => play(tracks[0], tracks, 0)}
-              title="Слушать всё"
+              onClick={handlePlayAll}
+              title={isOnline ? "Слушать всё" : "Слушать скачанные"}
             >
               <Play size={24} weight="fill" style={{ marginLeft: 3 }} />
             </button>
 
             <button
               className="btn-ghost"
-              disabled={Boolean(batch)}
+              disabled={Boolean(batch) || !isOnline}
               onClick={() => {
                 logAction("library.download_all", { mode, count: tracks.length });
                 void downloadTracks(tracks, title);
               }}
               title={
-                batch
-                  ? "Дождитесь окончания текущего скачивания"
-                  : "Скачать все треки списка"
+                !isOnline
+                  ? "Для скачивания нужен интернет"
+                  : batch
+                    ? "Дождитесь окончания текущего скачивания"
+                    : "Скачать все треки списка"
               }
             >
               {batch

@@ -152,6 +152,8 @@ declare global {
       windowIsMaximized: () => Promise<boolean>;
       windowClose: () => Promise<boolean>;
       onWindowMaximizedChanged: (callback: (value: boolean) => void) => () => void;
+      /** Идёт плавная анимация разворачивания/восстановления окна. */
+      onWindowAnimatingChanged?: (callback: (active: boolean) => void) => () => void;
       /** Окно получило или потеряло фокус — интерфейс ставит анимации на паузу. */
       onWindowFocusChanged?: (callback: (focused: boolean) => void) => () => void;
       listCustomFonts: () => Promise<
@@ -240,6 +242,8 @@ declare global {
       }>;
       installUpdate: () => Promise<{ ok: boolean; error?: string }>;
       /** Прокси из настроек: пустая строка — прямое соединение. */
+      /** Проверка сети: есть ли интернет и доступен ли SoundCloud. */
+      checkNetwork?: () => Promise<{ internet: boolean; soundcloud: boolean }>;
       getProxyUrl: () => Promise<string>;
       setProxyUrl: (url: string) => Promise<{ ok: boolean; error?: string }>;
       testProxy: (

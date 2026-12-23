@@ -1,12 +1,6 @@
-import { useState } from "react";
-import {
-  WifiSlash,
-  WifiHigh,
-  ArrowClockwise,
-  Folder,
-  X,
-} from "../../lib/icons";
+import { WifiSlash, WifiHigh, ArrowClockwise, Folder } from "../../lib/icons";
 import { useNetworkStore } from "../../stores/networkStore";
+import { useAppStore } from "../../stores/appStore";
 import { usePlayerStore } from "../../stores/playerStore";
 import { logAction } from "../../lib/actionLog";
 import "./OfflineBanner.css";
@@ -20,24 +14,18 @@ import "./OfflineBanner.css";
  * - При восстановлении сети: сообщает, что связь восстановлена, и плавно исчезает.
  */
 export default function OfflineBanner() {
-  const { isOnline, wasOffline, isChecking, checkConnectivity } =
+  const { isOnline, wasOffline, isChecking, checkConnectivity, outage } =
     useNetworkStore();
   const { waitingForNetwork, currentTrack } = usePlayerStore();
-  const [dismissed, setDismissed] = useState(false);
 
-  // Если всё хорошо и отключений не было — не рендерим
+  // Если всё хорошо и отключений не было — не рендерим.
   if (isOnline && !wasOffline) {
     return null;
   }
 
-  // Пользователь вручную скрыл плашку для текущего периода офлайна
-  if (dismissed && !isOnline) {
-    return null;
-  }
-
   const handleOpenDownloads = () => {
-    logAction("offline_open_downloads");
-    void window.electronAPI?.openPath?.("downloads");
+    logAction("offline_open_downloads_page");
+    useAppStore.getState().setView("downloads");
   };
 
   const handleCheck = () => {
@@ -46,8 +34,20 @@ export default function OfflineBanner() {
   };
 
   if (!isOnline) {
+    const blocked = outage === "soundcloud";
+    const subtitle = blocked
+      ? waitingForNetwork && currentTrack
+        ? `Интернет работает, но SoundCloud не отвечает — воспроизведение «${currentTrack.title}» продолжится, когда доступ восстановится. Возможно, это ограничение провайдера (DPI).`
+        : "Интернет работает, но SoundCloud не отвечает — возможно, доступ ограничен провайдером (DPI). Включи VPN или прокси в настройках. Скачанные треки доступны."
+      : waitingForNetwork && currentTrack
+        ? `Воспроизведение «${currentTrack.title}» продолжится автоматически при появлении сети.`
+        : "Проверьте Wi-Fi или сетевой кабель. Скачанные треки можно слушать без интернета.";
+
     return (
-      <div className="offline-banner offline-lost" role="alert">
+      <div
+        className={`offline-banner offline-lost ${blocked ? "offline-blocked" : ""}`}
+        role="alert"
+      >
         <div className="offline-banner-content">
           <div className="offline-icon-box">
             <WifiSlash size={20} weight="bold" />
@@ -55,14 +55,16 @@ export default function OfflineBanner() {
 
           <div className="offline-text-block">
             <div className="offline-title-row">
-              <span className="offline-badge">ОФЛАЙН</span>
-              <span className="offline-title">Нет подключения к интернету</span>
+              <span className="offline-badge">
+                {blocked ? "БЛОКИРОВКА" : "ОФЛАЙН"}
+              </span>
+              <span className="offline-title">
+                {blocked
+                  ? "SoundCloud недоступен"
+                  : "Нет подключения к интернету"}
+              </span>
             </div>
-            <p className="offline-subtitle">
-              {waitingForNetwork && currentTrack
-                ? `Воспроизведение «${currentTrack.title}» продолжится автоматически при появлении сети.`
-                : "Проверьте Wi-Fi или сетевой кабель. Вы можете слушать ранее скачанные треки."}
-            </p>
+            <p className="offline-subtitle">{subtitle}</p>
           </div>
         </div>
 
@@ -71,7 +73,7 @@ export default function OfflineBanner() {
             className="offline-btn offline-btn-check"
             onClick={handleCheck}
             disabled={isChecking}
-            title="Проверить интернет-соединение"
+            title="Проверить сеть и доступность SoundCloud"
           >
             <ArrowClockwise
               size={14}
@@ -84,18 +86,10 @@ export default function OfflineBanner() {
           <button
             className="offline-btn offline-btn-downloads"
             onClick={handleOpenDownloads}
-            title="Открыть системную папку «Загрузки» с сохранёнными треками"
+            title="Открыть список скачанных треков в приложении"
           >
             <Folder size={14} weight="bold" />
             <span>Скачанные треки</span>
-          </button>
-
-          <button
-            className="offline-close-btn"
-            onClick={() => setDismissed(true)}
-            title="Скрыть плашку"
-          >
-            <X size={14} />
           </button>
         </div>
       </div>

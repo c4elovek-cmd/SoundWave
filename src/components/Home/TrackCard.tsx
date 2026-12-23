@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Play, MusicNotes, LinkSimple } from "../../lib/icons";
 import { SCTrack } from "../../types/soundcloud";
 import { usePlayerStore } from "../../stores/playerStore";
+import { useNetworkStore } from "../../stores/networkStore";
+import { useDownloadStore, useDownloadedTrack } from "../../stores/downloadStore";
 import { logAction } from "../../lib/actionLog";
 import { showToast } from "../../stores/toastStore";
 import { trackUrl } from "../../lib/soundcloudLinks";
@@ -24,14 +26,50 @@ export default function TrackCard({ track, queue }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const isOnline = useNetworkStore((s) => s.isOnline);
+  const localPath = useDownloadedTrack(track);
+  const download = useDownloadStore((s) => s.downloads[track.id]);
 
   const isCurrent = currentTrack?.id === track.id;
+  const downloaded =
+    Boolean(localPath || track.localPath) || download?.state === "done";
+  const offlineUnavailable = !isOnline && !downloaded;
 
   const artwork = track.artwork_url
     ? track.artwork_url.replace("-large", "-t300x300")
     : "";
 
+  const notifyOffline = () => {
+    showToast({
+      group: "offline-unavailable",
+      kind: "info",
+      title: "Ты не скачал этот трек",
+      message: "Без интернета можно слушать только скачанные треки",
+      timeout: 3500,
+    });
+  };
+
   const play = () => {
+    if (offlineUnavailable) {
+      notifyOffline();
+      return;
+    }
+    if (!isOnline) {
+      const store = useDownloadStore.getState();
+      const offlineQueue = queue.filter(
+        (item) =>
+          item.id === track.id ||
+          Boolean(
+            store.known[item.id] ||
+              item.localPath ||
+              store.downloads[item.id]?.state === "done"
+          )
+      );
+      const list = offlineQueue.length > 0 ? offlineQueue : [track];
+      const index = Math.max(0, list.findIndex((item) => item.id === track.id));
+      usePlayerStore.getState().play(track, list, index);
+      return;
+    }
     const index = queue.findIndex((t) => t.id === track.id);
     usePlayerStore.getState().play(track, queue, Math.max(0, index));
   };
@@ -53,12 +91,16 @@ export default function TrackCard({ track, queue }: Props) {
   return (
     <>
       <div
-        className={`track-card ${isCurrent ? "playing" : ""}`}
+        className={`track-card ${isCurrent ? "playing" : ""} ${
+          offlineUnavailable ? "offline-unavailable" : ""
+        }`}
         role="button"
         tabIndex={0}
         onClick={() => {
           logAction("home_card_play", { id: track.id, title: track.title });
-          if (isCurrent) {
+          if (offlineUnavailable) {
+            notifyOffline();
+          } else if (isCurrent) {
             usePlayerStore.getState().togglePlay();
           } else {
             play();
@@ -89,7 +131,9 @@ export default function TrackCard({ track, queue }: Props) {
             aria-label="Играть"
             onClick={(e) => {
               e.stopPropagation();
-              if (isCurrent) {
+              if (offlineUnavailable) {
+                notifyOffline();
+              } else if (isCurrent) {
                 usePlayerStore.getState().togglePlay();
               } else {
                 play();

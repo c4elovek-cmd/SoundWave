@@ -130,6 +130,18 @@ export default function App() {
   // Приглушение музыки при звуке от других приложений (настройка в плеере).
   useEffect(() => initDucking(), []);
 
+  // Во время плавного разворачивания/восстановления окна отключаем тяжёлые
+  // blur-эффекты и фоновую анимацию — масштабирование идёт заметно ровнее.
+  useEffect(() => {
+    const off = window.electronAPI?.onWindowAnimatingChanged?.((active) => {
+      document.documentElement.classList.toggle("window-animating", active);
+    });
+    return () => {
+      off?.();
+      document.documentElement.classList.remove("window-animating");
+    };
+  }, []);
+
   // Карточка трека для системных медиа-контролей: обложка, автор и название
   // видны лончерам, оверлеям и шторке громкости.
   useEffect(() => initMediaSession(), []);

@@ -1736,6 +1736,53 @@ async fn test_proxy(url: String) -> Result<String, String> {
     net::test(&url).await
 }
 
+async fn probe_url(client: &reqwest::Client, url: &str) -> bool {
+    client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .is_ok()
+}
+
+/// Диагностика сети: есть ли интернет и доступен ли SoundCloud.
+///
+/// Общие сайты проверяются напрямую, SoundCloud — через клиент с прокси из
+/// настроек приложения. Если общие сайты отвечают, а SoundCloud нет —
+/// значит, интернет есть, но доступ к SoundCloud ограничен (DPI/провайдер).
+#[tauri::command]
+async fn check_network() -> Value {
+    let direct = reqwest::Client::builder()
+        .user_agent(soundcloud::BROWSER_UA)
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let via_app = net::builder()
+        .user_agent(soundcloud::BROWSER_UA)
+        .build()
+        .unwrap_or_else(|_| net::client());
+
+    let (g1, g2, g3, s1, s2, s3) = tokio::join!(
+        probe_url(&direct, "https://www.msftconnecttest.com/connecttest.txt"),
+        probe_url(&direct, "https://ya.ru/favicon.ico"),
+        probe_url(&direct, "https://connectivitycheck.gstatic.com/generate_204"),
+        probe_url(&via_app, "https://soundcloud.com/favicon.ico"),
+        probe_url(
+            &via_app,
+            "https://a-v2.sndcdn.com/assets/images/sc-icons/favicon-2cadd14bdb.ico"
+        ),
+        probe_url(&via_app, "https://api-v2.soundcloud.com/")
+    );
+
+    let soundcloud = s1 || s2 || s3;
+    let internet = soundcloud || g1 || g2 || g3;
+
+    serde_json::json!({
+        "internet": internet,
+        "soundcloud": soundcloud,
+    })
+}
+
 /// Открыть папку средствами системы.
 ///
 /// Если передан файл — открываем его папку и выделяем сам файл, а не
@@ -2571,6 +2618,11 @@ struct WindowAnimState {
     inner: std::sync::Arc<std::sync::Mutex<WindowAnim>>,
 }
 
+/// Идёт плавное изменение размеров окна: не пересчитываем скруглённый регион
+/// на каждом кадре и отключаем тяжёлые blur-эффекты в интерфейсе.
+static WINDOW_ANIMATING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn ease_out_cubic(t: f64) -> f64 {
     let inv = 1.0 - t.clamp(0.0, 1.0);
     1.0 - inv * inv * inv
@@ -2615,18 +2667,68 @@ fn default_restore_rect(win: &tauri::WebviewWindow) -> WindowRect {
     }
 }
 
+/// Применяет внешние границы окна одним атомарным SetWindowPos на главном
+/// потоке и ждёт, пока изменение реально применится.
+async fn apply_outer_rect(app: &tauri::AppHandle, hwnd: Option<isize>, target: WindowRect) {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let app_clone = app.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        #[cfg(windows)]
+        {
+            if let Some(raw) = hwnd {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+                };
+                unsafe {
+                    SetWindowPos(
+                        raw as *mut std::ffi::c_void,
+                        std::ptr::null_mut(),
+                        target.x,
+                        target.y,
+                        target.w.max(1),
+                        target.h.max(1),
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                let _ = tx.send(());
+                return;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = hwnd;
+
+        if let Some(win) = app_clone.get_webview_window("main") {
+            let _ = win.set_position(tauri::PhysicalPosition::new(target.x, target.y));
+            let _ = win.set_size(tauri::PhysicalSize::new(
+                target.w.max(1) as u32,
+                target.h.max(1) as u32,
+            ));
+        }
+        let _ = tx.send(());
+    });
+
+    if scheduled.is_ok() {
+        let _ = rx.await;
+    }
+}
+
 /// Плавно переводит внешние границы окна из `from` в `to`.
-/// Использует сильную ease-out кривую, чтобы движение ощущалось мягко.
+/// Каждый кадр — один атомарный SetWindowPos; между кадрами ~60 Гц.
 async fn animate_window_bounds(
+    app: &tauri::AppHandle,
     win: &tauri::WebviewWindow,
     from: WindowRect,
     to: WindowRect,
-    deco_w: u32,
-    deco_h: u32,
 ) {
-    const MIN_W: u32 = 900;
-    const MIN_H: u32 = 600;
-    const DURATION_MS: u64 = 260;
+    const DURATION_MS: u64 = 300;
+
+    #[cfg(windows)]
+    let hwnd = win.hwnd().ok().map(|h| h.0 as isize);
+    #[cfg(not(windows))]
+    let hwnd: Option<isize> = None;
+
+    // Даём renderer-у применить класс window-animating (отключает blur).
+    tokio::time::sleep(std::time::Duration::from_millis(24)).await;
 
     let start = std::time::Instant::now();
     let duration = std::time::Duration::from_millis(DURATION_MS);
@@ -2634,23 +2736,17 @@ async fn animate_window_bounds(
     loop {
         let progress = (start.elapsed().as_secs_f64() / duration.as_secs_f64()).min(1.0);
         let rect = lerp_rect(from, to, ease_out_cubic(progress));
-        let inner_w = (rect.w.max(0) as u32).saturating_sub(deco_w).max(MIN_W);
-        let inner_h = (rect.h.max(0) as u32).saturating_sub(deco_h).max(MIN_H);
-
-        let _ = win.set_position(tauri::PhysicalPosition::new(rect.x, rect.y));
-        let _ = win.set_size(tauri::PhysicalSize::new(inner_w, inner_h));
+        apply_outer_rect(app, hwnd, rect).await;
 
         if progress >= 1.0 {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        // Пауза подбирается с учётом времени кадра, чтобы не терять плавность.
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 
     // Финальный кадр — точно в целевом положении и размере.
-    let inner_w = (to.w.max(0) as u32).saturating_sub(deco_w).max(MIN_W);
-    let inner_h = (to.h.max(0) as u32).saturating_sub(deco_h).max(MIN_H);
-    let _ = win.set_position(tauri::PhysicalPosition::new(to.x, to.y));
-    let _ = win.set_size(tauri::PhysicalSize::new(inner_w, inner_h));
+    apply_outer_rect(app, hwnd, to).await;
 }
 
 fn main_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
@@ -2685,9 +2781,6 @@ fn window_toggle_maximize(
 
     let from_pos = win.outer_position().map_err(|e| e.to_string())?;
     let from_size = win.outer_size().map_err(|e| e.to_string())?;
-    let inner_size = win.inner_size().map_err(|e| e.to_string())?;
-    let deco_w = from_size.width.saturating_sub(inner_size.width);
-    let deco_h = from_size.height.saturating_sub(inner_size.height);
     let from = WindowRect {
         x: from_pos.x,
         y: from_pos.y,
@@ -2726,17 +2819,34 @@ fn window_toggle_maximize(
     let generation = guard.generation;
     drop(guard);
 
+    WINDOW_ANIMATING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = app.emit("window-animating", true);
+
     let app_task = app.clone();
     let state_task = anim_state.clone();
     tauri::async_runtime::spawn(async move {
         if let Some(task_win) = app_task.get_webview_window("main") {
-            animate_window_bounds(&task_win, from, to, deco_w, deco_h).await;
+            animate_window_bounds(&app_task, &task_win, from, to).await;
         }
+
+        // Возвращаем скруглённый регион один раз после анимации.
+        let corners_app = app_task.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let _ = app_task.run_on_main_thread(move || {
+            if let Some(win) = corners_app.get_webview_window("main") {
+                corners::apply_webview(&win, corners::CORNER_RADIUS);
+            }
+            let _ = tx.send(());
+        });
+        let _ = rx.await;
+
+        WINDOW_ANIMATING.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut st) = state_task.lock() {
             if st.generation == generation {
                 st.animating = false;
             }
         }
+        let _ = app_task.emit("window-animating", false);
         let _ = app_task.emit("window-maximized-changed", target_maximized);
     });
 
@@ -2971,6 +3081,7 @@ pub fn run() {
             get_proxy_url,
             set_proxy_url,
             test_proxy,
+            check_network,
             open_path,
             show_window,
             set_fullscreen,
@@ -2979,7 +3090,9 @@ pub fn run() {
             // При изменении размера регион окна надо пересоздать,
             // иначе скругление перестанет совпадать с краями.
             if let WindowEvent::Resized(_) = event {
-                if window.label() == "main" {
+                if window.label() == "main"
+                    && !WINDOW_ANIMATING.load(std::sync::atomic::Ordering::Relaxed)
+                {
                     corners::apply(window, corners::CORNER_RADIUS);
                 }
                 return;

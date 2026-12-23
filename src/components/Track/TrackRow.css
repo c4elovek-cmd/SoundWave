@@ -19,6 +19,22 @@
   background: var(--accent-subtle);
 }
 
+/* Офлайн-трек, который не скачан: недоступен до появления сети. */
+.track-row.offline-unavailable {
+  opacity: 0.45;
+  filter: grayscale(0.85);
+}
+
+.track-row.offline-unavailable:hover {
+  opacity: 0.65;
+  background: var(--bg-hover);
+}
+
+.track-row.offline-unavailable .track-title-link,
+.track-row.offline-unavailable .track-artist-link {
+  cursor: default;
+}
+
 .track-num {
   display: flex;
   align-items: center;

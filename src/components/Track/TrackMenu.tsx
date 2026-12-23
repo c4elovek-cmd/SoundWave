@@ -21,6 +21,7 @@ import {
 import { SCTrack } from "../../types/soundcloud";
 import { usePlayerStore } from "../../stores/playerStore";
 import { useAppStore } from "../../stores/appStore";
+import { useNetworkStore } from "../../stores/networkStore";
 import { downloadTrack, trackMeta, useDownloadStore } from "../../stores/downloadStore";
 import { trackUrl } from "../../lib/soundcloudLinks";
 import { showToast } from "../../stores/toastStore";
@@ -76,6 +77,25 @@ export default function TrackMenu({ track, queue, x, y, onClose }: Props) {
   const openTrack = useAppStore((s) => s.openTrack);
   const openArtist = useAppStore((s) => s.openArtist);
   const download = useDownloadStore((s) => s.downloads[track.id]);
+  const knownPath = useDownloadStore((s) => s.known[track.id]);
+  const isOnline = useNetworkStore((s) => s.isOnline);
+  const offlineUnavailable =
+    !isOnline &&
+    !(knownPath || track.localPath || download?.state === "done");
+
+  const guardOffline = (action: () => void) => {
+    if (offlineUnavailable) {
+      showToast({
+        group: "offline-unavailable",
+        kind: "info",
+        title: "Ты не скачал этот трек",
+        message: "Без интернета можно слушать только скачанные треки",
+        timeout: 3500,
+      });
+      return;
+    }
+    action();
+  };
 
   const liked = likedTracks.some((t) => t.id === track.id);
 
@@ -139,17 +159,25 @@ export default function TrackMenu({ track, queue, x, y, onClose }: Props) {
       icon: <Play size={15} weight="fill" />,
       label: "Играть",
       onClick: () =>
-        usePlayerStore.getState().play(track, queue && queue.length > 0 ? queue : [track], Math.max(0, (queue ?? []).findIndex((t) => t.id === track.id))),
+        guardOffline(() =>
+          usePlayerStore
+            .getState()
+            .play(
+              track,
+              queue && queue.length > 0 ? queue : [track],
+              Math.max(0, (queue ?? []).findIndex((t) => t.id === track.id))
+            )
+        ),
     },
     {
       icon: <ArrowLineUp size={15} />,
       label: "Следующим",
-      onClick: () => usePlayerStore.getState().playNext(track),
+      onClick: () => guardOffline(() => usePlayerStore.getState().playNext(track)),
     },
     {
       icon: <Playlist size={15} />,
       label: "В конец очереди",
-      onClick: () => usePlayerStore.getState().addToQueue(track),
+      onClick: () => guardOffline(() => usePlayerStore.getState().addToQueue(track)),
     },
     {
       icon: liked ? <HeartBreak size={15} /> : <Heart size={15} weight="fill" />,
@@ -159,8 +187,21 @@ export default function TrackMenu({ track, queue, x, y, onClose }: Props) {
     {
       icon: <DownloadSimple size={15} />,
       label: track.localPath ? "Скачано" : "Скачать",
-      disabled: Boolean(track.localPath) || download?.state === "started" || download?.state === "progress",
+      disabled:
+        Boolean(track.localPath) ||
+        download?.state === "started" ||
+        download?.state === "progress",
       onClick: () => {
+        if (offlineUnavailable) {
+          showToast({
+            group: "offline-unavailable",
+            kind: "info",
+            title: "Нет подключения",
+            message: "Скачать трек можно только при наличии интернета",
+            timeout: 3500,
+          });
+          return;
+        }
         logAction("track.download", { id: track.id, title: track.title });
         void downloadTrack(track.id, track.title, track.user?.username ?? "", trackMeta(track));
       },

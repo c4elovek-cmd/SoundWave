@@ -86,6 +86,17 @@
   outline: none;
 }
 
+/* Офлайн-трек, который не скачан: недоступен до появления сети. */
+.track-card.offline-unavailable {
+  opacity: 0.45;
+  filter: grayscale(0.85);
+}
+
+.track-card.offline-unavailable:hover,
+.track-card.offline-unavailable:focus-visible {
+  opacity: 0.65;
+}
+
 .track-card-art {
   position: relative;
   width: 100%;

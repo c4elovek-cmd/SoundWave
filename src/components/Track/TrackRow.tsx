@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePlayerStore } from "../../stores/playerStore";
 import { useAppStore } from "../../stores/appStore";
+import { useNetworkStore } from "../../stores/networkStore";
 import { showToast } from "../../stores/toastStore";
 import { usePresence } from "../../lib/usePresence";
 import {
@@ -49,6 +50,7 @@ export default function TrackRow({
   const download = useDownloadStore((s) => s.downloads[track.id]);
   // Скачанный файл: плеер играет его с диска, без сети.
   const localPath = useDownloadedTrack(track);
+  const isOnline = useNetworkStore((s) => s.isOnline);
   const likedTracks = useAppStore((s) => s.likedTracks);
   const toggleLike = useAppStore((s) => s.toggleLike);
   const openTrack = useAppStore((s) => s.openTrack);
@@ -68,8 +70,20 @@ export default function TrackRow({
   const downloadBtnRef = useRef<HTMLButtonElement>(null);
   const downloadMenuRef = useRef<HTMLDivElement>(null);
 
-  const downloaded = Boolean(localPath) || download?.state === "done";
-  const downloadedPath = localPath ?? download?.path ?? null;
+  const downloaded =
+    Boolean(localPath || track.localPath) || download?.state === "done";
+  const downloadedPath = localPath ?? track.localPath ?? download?.path ?? null;
+  const offlineUnavailable = !isOnline && !downloaded;
+
+  const showOfflineUnavailable = () => {
+    showToast({
+      group: "offline-unavailable",
+      kind: "info",
+      title: "Ты не скачал этот трек",
+      message: "Без интернета можно слушать только скачанные треки",
+      timeout: 3500,
+    });
+  };
 
   // Закрытие меню скачанного трека: клик мимо, Esc.
   useEffect(() => {
@@ -162,19 +176,50 @@ export default function TrackRow({
     if (track.user?.id) openArtist(track.user.id);
   };
 
+  const playFromQueue = () => {
+    if (offlineUnavailable) {
+      showOfflineUnavailable();
+      return;
+    }
+
+    const sourceQueue = queue && queue.length > 0 ? queue : [track];
+    if (!isOnline) {
+      const store = useDownloadStore.getState();
+      const offlineQueue = sourceQueue.filter((item) => {
+        if (item.id === track.id) return true;
+        return Boolean(
+          store.known[item.id] ||
+            item.localPath ||
+            store.downloads[item.id]?.state === "done"
+        );
+      });
+      const list = offlineQueue.length > 0 ? offlineQueue : [track];
+      const position = Math.max(
+        0,
+        list.findIndex((item) => item.id === track.id)
+      );
+      play(track, list, position);
+      return;
+    }
+
+    play(track, sourceQueue, index);
+  };
+
   const handlePlay = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (isCurrent) {
       togglePlay();
     } else {
-      play(track, queue || [track], index);
+      playFromQueue();
     }
   };
 
   return (
     <div
-      className={`track-row ${isCurrent ? "playing" : ""}`}
-      onDoubleClick={() => play(track, queue || [track], index)}
+      className={`track-row ${isCurrent ? "playing" : ""} ${
+        offlineUnavailable ? "offline-unavailable" : ""
+      }`}
+      onDoubleClick={playFromQueue}
       onContextMenu={(e) => {
         e.preventDefault();
         setMenu({ x: e.clientX, y: e.clientY });
@@ -253,6 +298,16 @@ export default function TrackRow({
           e.stopPropagation();
           if (downloaded) {
             openDownloadMenu(e);
+            return;
+          }
+          if (offlineUnavailable) {
+            showToast({
+              group: "offline-unavailable",
+              kind: "info",
+              title: "Нет подключения",
+              message: "Скачать трек можно только при наличии интернета",
+              timeout: 3500,
+            });
             return;
           }
           logAction("track.download", { id: track.id, title: track.title });
