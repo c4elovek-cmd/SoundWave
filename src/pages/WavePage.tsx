@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   ArrowsClockwise,
@@ -45,24 +45,53 @@ export default function WavePage() {
     dislike,
     resetHistory,
   } = useWaveStore();
-  const { queue, queueIndex, currentTrack, isPlaying, progress, play, togglePlay } =
+  const { queue, queueIndex, currentTrack, isPlaying, play, togglePlay } =
     usePlayerStore(
       useShallow((s) => ({
         queue: s.queue,
         queueIndex: s.queueIndex,
         currentTrack: s.currentTrack,
         isPlaying: s.isPlaying,
-        progress: s.progress,
         play: s.play,
         togglePlay: s.togglePlay,
       }))
     );
+  const waveFillRef = useRef<HTMLSpanElement>(null);
 
   // Очередь волны не дублируется в сторе: показываем то, что ещё не сыграло
   const upcoming = useMemo(
     () => (active ? queue.slice(queueIndex + 1) : []),
     [active, queue, queueIndex]
   );
+
+  // Прогресс «Сейчас играет» двигаем напрямую в DOM по событию progress —
+  // без перерисовки всей страницы волны несколько раз в секунду.
+  useEffect(() => {
+    const paint = () => {
+      const state = usePlayerStore.getState();
+      const audio = state.audio;
+      const d = state.duration;
+      const ratio =
+        audio && d > 0 ? audio.currentTime / (d / 1000) : state.progress;
+      if (waveFillRef.current) {
+        waveFillRef.current.style.width = `${Math.min(
+          100,
+          Math.max(0, ratio * 100)
+        )}%`;
+      }
+    };
+
+    paint();
+    return usePlayerStore.subscribe((state, prev) => {
+      if (
+        state.currentTrack?.id !== prev.currentTrack?.id ||
+        state.duration !== prev.duration ||
+        state.progress !== prev.progress
+      ) {
+        paint();
+      }
+    });
+  }, []);
 
   // Автоматический перезапуск волны при восстановлении сети, если была ошибка
   useEffect(() => {
@@ -202,7 +231,7 @@ export default function WavePage() {
                 {trackArtist(currentTrack)}
               </div>
               <div className="wave-progress">
-                <span style={{ width: `${Math.min(100, Math.max(0, progress * 100))}%` }} />
+                <span ref={waveFillRef} />
               </div>
             </div>
 

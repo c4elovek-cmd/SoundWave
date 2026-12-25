@@ -31,7 +31,6 @@ import {
   useDownloadStore,
 } from "../../stores/downloadStore";
 import { formatDuration } from "../../lib/soundcloud-api";
-import { isWindowActive, subscribeWindowActive } from "../../lib/windowActivity";
 import { logAction } from "../../lib/actionLog";
 import { showToast } from "../../stores/toastStore";
 import { trackUrl, userUrl } from "../../lib/soundcloudLinks";
@@ -181,9 +180,9 @@ export default function Player() {
     []
   );
 
-  // Прогресс без React-перерисовок: шкалу и время двигаем напрямую через
-  // ref, а цикл обновления работает только когда окно активно и играет
-  // музыка (не чаще ~16 раз в секунду).
+  // Прогресс без React-перерисовок и без постоянного JS-цикла: шкала и время
+  // обновляются по событию progress из аудио (≈4 раза в секунду), а плавность
+  // шкалы обеспечивает CSS-транзиция transform. В покое — ноль работы.
   useEffect(() => {
     const paint = () => {
       const state = usePlayerStore.getState();
@@ -192,10 +191,10 @@ export default function Player() {
       const ratio =
         audio && d > 0
           ? Math.min(1, Math.max(0, audio.currentTime / (d / 1000)))
-          : state.progress;
+          : Math.min(1, Math.max(0, state.progress));
 
       if (fillRef.current) {
-        fillRef.current.style.width = `${ratio * 100}%`;
+        fillRef.current.style.transform = `scaleX(${ratio})`;
       }
       if (currentTimeRef.current) {
         const sec = Math.floor(ratio * (d / 1000));
@@ -208,7 +207,7 @@ export default function Player() {
 
     paint();
 
-    const unsub = usePlayerStore.subscribe((state, prev) => {
+    return usePlayerStore.subscribe((state, prev) => {
       if (
         state.currentTrack?.id !== prev.currentTrack?.id ||
         state.duration !== prev.duration ||
@@ -217,35 +216,7 @@ export default function Player() {
         paint();
       }
     });
-
-    let raf = 0;
-    let last = 0;
-    const tick = (now: number) => {
-      if (now - last >= 60) {
-        last = now;
-        paint();
-      }
-      if (usePlayerStore.getState().isPlaying && isWindowActive()) {
-        raf = requestAnimationFrame(tick);
-      }
-    };
-
-    const offActivity = subscribeWindowActive((active) => {
-      cancelAnimationFrame(raf);
-      if (active && usePlayerStore.getState().isPlaying) {
-        last = performance.now();
-        raf = requestAnimationFrame(tick);
-      } else {
-        paint();
-      }
-    });
-
-    return () => {
-      cancelAnimationFrame(raf);
-      unsub();
-      offActivity();
-    };
-  }, [isPlaying, currentTrack?.id]);
+  }, []);
 
   // Обработка клика по прогресс-бару
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -482,7 +453,6 @@ export default function Player() {
               <div
                 className="progress-bar-fill"
                 ref={fillRef}
-                style={{ width: "0%" }}
               />
             </div>
           </div>

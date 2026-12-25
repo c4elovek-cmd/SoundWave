@@ -85,3 +85,12 @@
 .karaoke-fs-bg {
   filter: blur(20px) saturate(1.4) brightness(0.95) !important;
 }
+
+/* Волна: 44 бесконечно анимированных столбика с mask-image заставляли
+   GPU и renderer перерисовывать герой каждый кадр. Оставляем статичный
+   силуэт — он выглядит так же, но не тратит ресурсы в покое. */
+.wave-hero.active .wave-bars span {
+  animation: none !important;
+  transform: scaleY(0.7);
+  opacity: 0.85;
+}

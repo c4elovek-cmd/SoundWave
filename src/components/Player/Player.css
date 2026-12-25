@@ -212,10 +212,16 @@
 }
 
 .progress-bar-fill {
+  width: 100%;
   height: 100%;
   background: var(--text-primary);
   border-radius: var(--radius-full);
-  transition: background var(--transition-fast);
+  transform: scaleX(0);
+  transform-origin: left center;
+  /* Шкала движется через композитор: ширина не пересчитывает layout. */
+  transition:
+    transform 260ms linear,
+    background var(--transition-fast);
 }
 
 .progress-bar:hover .progress-bar-fill {
