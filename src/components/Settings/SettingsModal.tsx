@@ -1168,7 +1168,9 @@ export default function SettingsModal() {
                 </button>
                 <span className="settings-note" style={{ margin: 0 }}>
                   Discord показывает только одну активность: если её заняло
-                  другое приложение, закройте его.
+                  другое приложение, закройте его. Кнопку «Скачать SoundWave»
+                  видят только другие пользователи — в своём профиле Discord
+                  её не отображает.
                 </span>
               </div>
             </div>

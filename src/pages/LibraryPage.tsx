@@ -19,8 +19,11 @@ interface Props {
 }
 
 export default function LibraryPage({ mode }: Props) {
-  const { isLoggedIn, currentUser, setLikedTracks, setUploadedTracks } = useAppStore();
-  const { play } = usePlayerStore();
+  const isLoggedIn = useAppStore((s) => s.isLoggedIn);
+  const currentUser = useAppStore((s) => s.currentUser);
+  const setLikedTracks = useAppStore((s) => s.setLikedTracks);
+  const setUploadedTracks = useAppStore((s) => s.setUploadedTracks);
+  const play = usePlayerStore((s) => s.play);
   const isOnline = useNetworkStore((s) => s.isOnline);
   const [tracks, setTracks] = useState<SCTrack[]>([]);
   const [loading, setLoading] = useState(true);

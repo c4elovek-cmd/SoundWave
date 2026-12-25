@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   CaretLeft,
   CaretRight,
@@ -78,9 +79,44 @@ export default function App() {
     lyricsVisible,
     karaokeFullscreen,
     settingsOpen,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      view: s.view,
+      setView: s.setView,
+      currentTrackId: s.currentTrackId,
+      currentArtistId: s.currentArtistId,
+      currentPlaylistId: s.currentPlaylistId,
+      openTrack: s.openTrack,
+      openArtist: s.openArtist,
+      openPlaylist: s.openPlaylist,
+      goBack: s.goBack,
+      history: s.history,
+      isLoggedIn: s.isLoggedIn,
+      setLoggedIn: s.setLoggedIn,
+      currentUser: s.currentUser,
+      queueVisible: s.queueVisible,
+      toggleQueue: s.toggleQueue,
+      lyricsVisible: s.lyricsVisible,
+      karaokeFullscreen: s.karaokeFullscreen,
+      settingsOpen: s.settingsOpen,
+    }))
+  );
+  // Подписка только на нужные поля плеера: частые обновления progress не
+  // должны перерисовывать всё приложение целиком.
   const { queue, queueIndex, play, currentTrack, isPlaying, togglePlay, next, prev, removeFromQueue } =
-    usePlayerStore();
+    usePlayerStore(
+      useShallow((s) => ({
+        queue: s.queue,
+        queueIndex: s.queueIndex,
+        play: s.play,
+        currentTrack: s.currentTrack,
+        isPlaying: s.isPlaying,
+        togglePlay: s.togglePlay,
+        next: s.next,
+        prev: s.prev,
+        removeFromQueue: s.removeFromQueue,
+      }))
+    );
   const [isAuthRoute, setIsAuthRoute] = useState<"none" | "real" | "manual">("none");
   const [loginMenuOpen, setLoginMenuOpen] = useState(false);
   const loginMenuPresence = usePresence(loginMenuOpen, 180);

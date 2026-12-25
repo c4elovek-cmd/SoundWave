@@ -46,7 +46,10 @@ export default function TrackRow({
   isLiked,
   showArtist = true,
 }: Props) {
-  const { currentTrack, isPlaying, play, togglePlay } = usePlayerStore();
+  const currentTrackId = usePlayerStore((s) => s.currentTrack?.id);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const play = usePlayerStore((s) => s.play);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
   const download = useDownloadStore((s) => s.downloads[track.id]);
   // Скачанный файл: плеер играет его с диска, без сети.
   const localPath = useDownloadedTrack(track);
@@ -57,7 +60,7 @@ export default function TrackRow({
   const openArtist = useAppStore((s) => s.openArtist);
 
   const liked = isLiked ?? likedTracks.some((item) => item.id === track.id);
-  const isCurrent = currentTrack?.id === track.id;
+  const isCurrent = currentTrackId === track.id;
   const isPlayingThis = isCurrent && isPlaying;
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [downloadMenu, setDownloadMenu] = useState<{

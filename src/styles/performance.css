@@ -1,0 +1,87 @@
+/* ============================================================
+   SoundWave — экономия ресурсов GPU и CPU
+   ------------------------------------------------------------
+   Здесь только то, что не меняет внешний вид на «плоский», но
+   убирает постоянную нагрузку:
+   - живое backdrop-размытие больших областей (пересчитывается
+     GPU при каждой прокрутке/анимации) заменено на чуть более
+     плотные полупрозрачные поверхности;
+   - фоновая «жидкость» больше не дрейфует и не размывается
+     фильтром каждый кадр;
+   - тяжёлый blur в караоке снижен по радиусу.
+   ============================================================ */
+
+/* Никаких живых backdrop-размытий: glass-вид остаётся за счёт
+   полупрозрачных фонов, обводок и бликов. */
+*,
+*::before,
+*::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Фон приложения: статичный градиент без анимированного blur-слоя. */
+.app-shell::before {
+  filter: none !important;
+  animation: none !important;
+  transform: none !important;
+  opacity: 0.75;
+}
+
+/* Крупные поверхности без блюра должны быть достаточно плотными,
+   чтобы текст и элементы управления читались на любом фоне. */
+.sidebar,
+.app-main,
+.player-bar,
+.player-empty,
+.queue-panel,
+.lyrics-panel,
+.hero {
+  background-color: color-mix(
+    in srgb,
+    var(--bg-popover, #171d29) 92%,
+    transparent
+  ) !important;
+}
+
+/* Попапы, меню, модалки и плашки — тоже почти непрозрачные. */
+.login-menu,
+.track-menu,
+.theme-menu,
+.download-path-menu,
+.settings-modal,
+.theme-modal,
+.queue-panel,
+.lyrics-panel,
+.update-banner {
+  background-color: color-mix(
+    in srgb,
+    var(--bg-popover, #171d29) 96%,
+    transparent
+  ) !important;
+}
+
+.toast {
+  background: color-mix(
+    in srgb,
+    var(--bg-popover, #171d29) 94%,
+    transparent
+  ) !important;
+}
+
+.offline-banner.offline-lost {
+  background:
+    linear-gradient(135deg, rgba(255, 85, 0, 0.2) 0%, rgba(220, 38, 38, 0.16) 100%),
+    color-mix(in srgb, var(--bg-popover, #171d29) 94%, transparent) !important;
+}
+
+.offline-banner.offline-restored {
+  background:
+    linear-gradient(135deg, rgba(34, 197, 94, 0.2) 0%, rgba(16, 185, 129, 0.16) 100%),
+    color-mix(in srgb, var(--bg-popover, #171d29) 94%, transparent) !important;
+}
+
+/* Караоке: фон-обложка по-прежнему мягкая, но blur втрое дешевле. */
+.karaoke-fs-bg {
+  filter: blur(20px) saturate(1.4) brightness(0.95) !important;
+}

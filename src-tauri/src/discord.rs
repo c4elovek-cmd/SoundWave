@@ -257,6 +257,15 @@ async fn run_client(
                                 FrameAction::Pong => {
                                     let _ = writer.write_all(&encode_frame(OPCODE_PONG, &json!({}))).await;
                                 }
+                                FrameAction::Ready => {
+                                    // Discord только что завершил handshake — сразу
+                                    // отправляем накопленную активность (вместе с
+                                    // кнопкой), не дожидаясь минутного heartbeat.
+                                    let ready = inner.lock().map(|s| s.ready).unwrap_or(false);
+                                    if ready {
+                                        send_activity(&mut writer, &inner, None).await;
+                                    }
+                                }
                                 FrameAction::Close => {
                                     closed = true;
                                 }
@@ -326,6 +335,7 @@ async fn run_client(
 enum FrameAction {
     None,
     Pong,
+    Ready,
     Close,
 }
 
@@ -342,6 +352,23 @@ fn handle_frame(opcode: i32, payload: &Value, inner: &Arc<Mutex<Inner>>) -> Fram
                 if let Ok(mut state) = inner.lock() {
                     state.ready = true;
                 }
+                return FrameAction::Ready;
+            }
+
+            // Discord присылает ошибки (в том числе по кнопкам и слишком
+            // длинным полям) в ответ на SET_ACTIVITY — пишем их в лог,
+            // чтобы причина отсутствия активности была видна.
+            if evt == "ERROR" || payload.get("data").and_then(|v| v.get("code")).is_some() {
+                let data = payload.get("data");
+                let code = data
+                    .and_then(|v| v.get("code"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let message = data
+                    .and_then(|v| v.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                log::warn!("Discord RPC: ошибка активности ({code}): {message}");
             }
 
             FrameAction::None

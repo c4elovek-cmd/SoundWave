@@ -108,11 +108,13 @@ export default function KaraokeFullscreen({
   const syncQuality = timed.quality;
 
   // Активная строка и полоса прогресса. Полосу обновляем напрямую в DOM,
-  // чтобы не перерисовывать весь экран 60 раз в секунду.
+  // чтобы не перерисовывать весь экран 60 раз в секунду. На паузе и в
+  // фоновом окне цикл останавливается, в игре обновляемся ~30 раз в секунду.
   useEffect(() => {
     let raf = 0;
+    let lastPaint = 0;
 
-    const tick = () => {
+    const paint = () => {
       const state = usePlayerStore.getState();
       const audio = state.audio;
       const time = (audio?.currentTime ?? 0) - karaokeOffsetMs / 1000;
@@ -142,13 +144,59 @@ export default function KaraokeFullscreen({
           paintKaraokeWords(linesRef.current, progress, karaokeMode);
         }
       }
+    };
 
+    const canRun = () =>
+      usePlayerStore.getState().isPlaying &&
+      !document.hidden &&
+      !document.documentElement.classList.contains("app-hidden");
+
+    const tick = (now: number) => {
+      raf = 0;
+      if (!canRun()) return;
+      if (now - lastPaint >= 33) {
+        lastPaint = now;
+        paint();
+      }
       raf = requestAnimationFrame(tick);
     };
 
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [timedLines, karaokeOffsetMs, karaokeMode]);
+    const start = () => {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      paint();
+      if (canRun()) {
+        lastPaint = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
+    };
+
+    start();
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      } else if (!raf) {
+        start();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const offFocus = window.electronAPI?.onWindowFocusChanged?.(() => {
+      if (canRun()) {
+        if (!raf) start();
+      } else {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    });
+
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("visibilitychange", onVisibility);
+      offFocus?.();
+    };
+  }, [timedLines, karaokeOffsetMs, karaokeMode, isPlaying]);
 
   const handleClose = useCallback(() => {
     if (fullscreen) void window.electronAPI?.setFullscreen(false);

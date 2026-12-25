@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   Play,
   Pause,
@@ -30,6 +31,7 @@ import {
   useDownloadStore,
 } from "../../stores/downloadStore";
 import { formatDuration } from "../../lib/soundcloud-api";
+import { isWindowActive, subscribeWindowActive } from "../../lib/windowActivity";
 import { logAction } from "../../lib/actionLog";
 import { showToast } from "../../stores/toastStore";
 import { trackUrl, userUrl } from "../../lib/soundcloudLinks";
@@ -38,10 +40,11 @@ import VisualizerCanvas from "./VisualizerCanvas";
 import "./Player.css";
 
 export default function Player() {
+  // Только нужные поля: прогресс меняется часто и не должен перерисовывать
+  // весь компонент — шкалу и время обновляем напрямую через ref.
   const {
     currentTrack,
     isPlaying,
-    progress,
     duration,
     volume,
     isMuted,
@@ -56,8 +59,26 @@ export default function Player() {
     toggleMute,
     setRepeat,
     toggleShuffle,
-    setProgress,
-  } = usePlayerStore();
+  } = usePlayerStore(
+    useShallow((s) => ({
+      currentTrack: s.currentTrack,
+      isPlaying: s.isPlaying,
+      duration: s.duration,
+      volume: s.volume,
+      isMuted: s.isMuted,
+      repeat: s.repeat,
+      isShuffled: s.isShuffled,
+      error: s.error,
+      togglePlay: s.togglePlay,
+      next: s.next,
+      prev: s.prev,
+      seek: s.seek,
+      setVolume: s.setVolume,
+      toggleMute: s.toggleMute,
+      setRepeat: s.setRepeat,
+      toggleShuffle: s.toggleShuffle,
+    }))
+  );
 
   const dislike = useWaveStore((s) => s.dislike);
   const openTrack = useAppStore((s) => s.openTrack);
@@ -112,11 +133,23 @@ export default function Player() {
     likedTracks,
     toggleLike,
     likeError,
-  } = useAppStore();
-  const [localProgress, setLocalProgress] = useState(0);
+  } = useAppStore(
+    useShallow((s) => ({
+      toggleQueue: s.toggleQueue,
+      queueVisible: s.queueVisible,
+      toggleLyrics: s.toggleLyrics,
+      lyricsVisible: s.lyricsVisible,
+      openKaraokeFullscreen: s.openKaraokeFullscreen,
+      karaokeFullscreen: s.karaokeFullscreen,
+      likedTracks: s.likedTracks,
+      toggleLike: s.toggleLike,
+      likeError: s.likeError,
+    }))
+  );
   const [volumeHint, setVolumeHint] = useState<number | null>(null);
-  const rafRef = useRef<number | null>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
+  const fillRef = useRef<HTMLDivElement>(null);
+  const currentTimeRef = useRef<HTMLSpanElement>(null);
   const hintTimerRef = useRef<number | null>(null);
 
   const isLiked = currentTrack
@@ -148,27 +181,71 @@ export default function Player() {
     []
   );
 
-  // Обновление прогресса через requestAnimationFrame
+  // Прогресс без React-перерисовок: шкалу и время двигаем напрямую через
+  // ref, а цикл обновления работает только когда окно активно и играет
+  // музыка (не чаще ~16 раз в секунду).
   useEffect(() => {
-    if (!isPlaying) return;
-    const tick = () => {
-      const { audio, duration: d } = usePlayerStore.getState();
-      if (audio && d > 0) {
-        const pos = audio.currentTime;
-        setProgress(pos / (d / 1000));
-        setLocalProgress(pos / (d / 1000));
-      }
-      rafRef.current = requestAnimationFrame(tick);
-    };
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    };
-  }, [isPlaying, setProgress]);
+    const paint = () => {
+      const state = usePlayerStore.getState();
+      const audio = state.audio;
+      const d = state.duration;
+      const ratio =
+        audio && d > 0
+          ? Math.min(1, Math.max(0, audio.currentTime / (d / 1000)))
+          : state.progress;
 
-  useEffect(() => {
-    setLocalProgress(progress);
-  }, [progress]);
+      if (fillRef.current) {
+        fillRef.current.style.width = `${ratio * 100}%`;
+      }
+      if (currentTimeRef.current) {
+        const sec = Math.floor(ratio * (d / 1000));
+        if (currentTimeRef.current.dataset.sec !== String(sec)) {
+          currentTimeRef.current.dataset.sec = String(sec);
+          currentTimeRef.current.textContent = formatDuration(sec * 1000);
+        }
+      }
+    };
+
+    paint();
+
+    const unsub = usePlayerStore.subscribe((state, prev) => {
+      if (
+        state.currentTrack?.id !== prev.currentTrack?.id ||
+        state.duration !== prev.duration ||
+        state.progress !== prev.progress
+      ) {
+        paint();
+      }
+    });
+
+    let raf = 0;
+    let last = 0;
+    const tick = (now: number) => {
+      if (now - last >= 60) {
+        last = now;
+        paint();
+      }
+      if (usePlayerStore.getState().isPlaying && isWindowActive()) {
+        raf = requestAnimationFrame(tick);
+      }
+    };
+
+    const offActivity = subscribeWindowActive((active) => {
+      cancelAnimationFrame(raf);
+      if (active && usePlayerStore.getState().isPlaying) {
+        last = performance.now();
+        raf = requestAnimationFrame(tick);
+      } else {
+        paint();
+      }
+    });
+
+    return () => {
+      cancelAnimationFrame(raf);
+      unsub();
+      offActivity();
+    };
+  }, [isPlaying, currentTrack?.id]);
 
   // Обработка клика по прогресс-бару
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -245,7 +322,6 @@ export default function Player() {
     : "";
 
   const totalSec = Math.floor(duration / 1000);
-  const currentSec = Math.floor(localProgress * (duration / 1000));
 
   return (
     <div className="player-bar">
@@ -398,12 +474,15 @@ export default function Player() {
         </div>
 
         <div className="progress-row">
-          <span className="progress-time">{formatDuration(currentSec * 1000)}</span>
+          <span className="progress-time" ref={currentTimeRef}>
+            {formatDuration(0)}
+          </span>
           <div className="progress-bar" ref={progressBarRef} onClick={handleSeek}>
             <div className="progress-bar-track">
               <div
                 className="progress-bar-fill"
-                style={{ width: `${localProgress * 100}%` }}
+                ref={fillRef}
+                style={{ width: "0%" }}
               />
             </div>
           </div>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   ArrowsClockwise,
   MusicNotes,
@@ -27,7 +28,9 @@ function artworkUrl(trackArtwork: string | null): string {
 }
 
 export default function WavePage() {
-  const { isLoggedIn, lyricsVisible, toggleLyrics } = useAppStore();
+  const isLoggedIn = useAppStore((s) => s.isLoggedIn);
+  const lyricsVisible = useAppStore((s) => s.lyricsVisible);
+  const toggleLyrics = useAppStore((s) => s.toggleLyrics);
   const {
     active,
     loading,
@@ -43,7 +46,17 @@ export default function WavePage() {
     resetHistory,
   } = useWaveStore();
   const { queue, queueIndex, currentTrack, isPlaying, progress, play, togglePlay } =
-    usePlayerStore();
+    usePlayerStore(
+      useShallow((s) => ({
+        queue: s.queue,
+        queueIndex: s.queueIndex,
+        currentTrack: s.currentTrack,
+        isPlaying: s.isPlaying,
+        progress: s.progress,
+        play: s.play,
+        togglePlay: s.togglePlay,
+      }))
+    );
 
   // Очередь волны не дублируется в сторе: показываем то, что ещё не сыграло
   const upcoming = useMemo(

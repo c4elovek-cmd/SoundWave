@@ -34,6 +34,7 @@ const MANUAL_PAUSE_MS = 4000;
 export default function LyricsPanel({ closing = false }: { closing?: boolean }) {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const duration = usePlayerStore((s) => s.duration);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const closeLyrics = useAppStore((s) => s.closeLyrics);
   const openKaraokeFullscreen = useAppStore((s) => s.openKaraokeFullscreen);
   const { loading, result, error, load, synced, syncLoading, loadSynced } = useLyricsStore();
@@ -149,7 +150,8 @@ export default function LyricsPanel({ closing = false }: { closing?: boolean }) 
 
   // Отслеживаем текущую строку по времени аудио. Подписка на progress
   // дёргала бы панель 60 раз в секунду — здесь состояние меняется только
-  // при переходе на новую строку.
+  // при переходе на новую строку. На паузе и в фоновом окне цикл стоит;
+  // при воспроизведении обновляемся ~30 раз в секунду, а не каждый кадр.
   useEffect(() => {
     if (!karaokeActive || timedLines.length === 0) {
       setActiveLine(-1);
@@ -157,7 +159,9 @@ export default function LyricsPanel({ closing = false }: { closing?: boolean }) 
     }
 
     let raf = 0;
-    const tick = () => {
+    let lastPaint = 0;
+
+    const paint = () => {
       const audio = usePlayerStore.getState().audio;
       const time = (audio?.currentTime ?? 0) - karaokeOffsetMs / 1000;
       const next = findActiveLine(timedLines, time);
@@ -171,13 +175,59 @@ export default function LyricsPanel({ closing = false }: { closing?: boolean }) 
         const progress = lineProgress(timedLines, next, time);
         paintKaraokeWords(body, progress, karaokeMode);
       }
+    };
 
+    const canRun = () =>
+      usePlayerStore.getState().isPlaying &&
+      !document.hidden &&
+      !document.documentElement.classList.contains("app-hidden");
+
+    const tick = (now: number) => {
+      raf = 0;
+      if (!canRun()) return;
+      if (now - lastPaint >= 33) {
+        lastPaint = now;
+        paint();
+      }
       raf = requestAnimationFrame(tick);
     };
 
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [karaokeActive, timedLines, karaokeOffsetMs, karaokeMode]);
+    const start = () => {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      paint();
+      if (canRun()) {
+        lastPaint = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
+    };
+
+    start();
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      } else if (!raf) {
+        start();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const offFocus = window.electronAPI?.onWindowFocusChanged?.(() => {
+      if (canRun()) {
+        if (!raf) start();
+      } else {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    });
+
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("visibilitychange", onVisibility);
+      offFocus?.();
+    };
+  }, [karaokeActive, timedLines, karaokeOffsetMs, karaokeMode, isPlaying]);
 
   // Автопрокрутка к активной строке.
   //

@@ -2,15 +2,17 @@ import { useEffect, useRef } from "react";
 import { usePlayerStore } from "../../stores/playerStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { bindVisualizerAudio, readVisualizerSpectrum } from "../../lib/visualizer";
+import { isWindowActive, subscribeWindowActive } from "../../lib/windowActivity";
 import "./VisualizerCanvas.css";
 
 /**
- * Фоновая отрисовка звука в панели плеера.
+ * Визуализатор спектра звука в панели плеера.
  *
- * Слушает живой спектр через Web Audio и рисует один из стилей:
- * столбики, «зеркало» (столбики от центра) или волну. Переживает
- * смену трека: при каждом новом элементе <audio> привязывает
- * его к анализатору заново.
+ * Данные берём из Web Audio через общую звуковую цепочку: подключение,
+ * чтение спектра (анализ) и каналы — всё делается в visualizer.ts.
+ * Частота обновления ограничена 30 кадрами в секунду, на паузе и при
+ * неактивном окне цикл полностью останавливается — в покое не тратит
+ * ни CPU, ни GPU.
  */
 export default function VisualizerCanvas() {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -21,19 +23,20 @@ export default function VisualizerCanvas() {
   const height = useSettingsStore((s) => s.visualizerHeight);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  // Отрисовка не перезапускается при паузе/воспроизведении — читаем флаг здесь.
+  // Визуализатор не перерисовывается на паузе/в фоне — статус «играет»
+  // читаем из ref, чтобы не пересоздавать цикл на каждый чих.
   const playingRef = useRef(isPlaying);
   playingRef.current = isPlaying;
 
-  // Привязка текущего аудио к анализатору: и при смене трека,
-  // и при включении визуализатора во время воспроизведения.
+  // Подключаем текущий звук к анализатору: при смене трека, загрузке
+  // метаданных и возобновлении воспроизведения.
   useEffect(() => {
     if (!enabled) return;
 
     bindVisualizerAudio(audio);
 
-    // У hls.js поток появляется как blob: не сразу — пробуем ещё раз
-    // на каждом событии готовности элемента.
+    // У hls.js поток бывает blob: — при смене источника пробуем
+    // подключить заново уже после появления метаданных.
     const retry = () => bindVisualizerAudio(audio);
     audio?.addEventListener("loadedmetadata", retry);
     audio?.addEventListener("canplay", retry);
@@ -54,91 +57,185 @@ export default function VisualizerCanvas() {
     if (!ctx) return;
 
     let raf = 0;
-    let phase = 0;
-    // Сглаженные значения столбиков: без этого картинка дёргается.
-    let bars: number[] = [];
-    const dpr = window.devicePixelRatio || 1;
+    let retryTimer = 0;
+    let disposed = false;
+    let active = isWindowActive();
 
-    const resize = () => {
-      const { width, height: h } = canvas.getBoundingClientRect();
-      canvas.width = Math.max(1, Math.round(width * dpr));
-      canvas.height = Math.max(1, Math.round(h * dpr));
-      bars = [];
+    // Цвет берём из CSS-переменных один раз (и при смене темы), а не
+    // getComputedStyle на каждом кадре.
+    let color = "#6c8cff";
+    const readColor = () => {
+      const cs = getComputedStyle(canvas);
+      color =
+        cs.getPropertyValue("--visualizer-color").trim() ||
+        cs.getPropertyValue("--accent").trim() ||
+        "#6c8cff";
+    };
+    readColor();
+
+    // На HiDPI-экранах рисуем в 1x: визуализатор полупрозрачный и
+    // размытый, а пикселей становится в 4 раза меньше.
+    const dpr = Math.min(window.devicePixelRatio || 1, 1);
+    let gradient: CanvasGradient | null = null;
+    let gradientKey = "";
+    let bars: number[] = [];
+    let lastDraw = 0;
+
+    const ensureGradient = (w: number, h: number) => {
+      const key = `${w}:${h}:${color}`;
+      if (gradient && gradientKey === key) return;
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, color);
+      grad.addColorStop(1, withAlpha(ctx, color, 0.15));
+      gradient = grad;
+      gradientKey = key;
     };
 
-    resize();
-    // Размер меняется при сворачивании сайдбара и ресайзе окна.
-    const observer = new ResizeObserver(resize);
-    observer.observe(canvas);
+    const idleBars = () =>
+      Array.from({ length: 48 }, (_, i) =>
+        0.06 + Math.abs(Math.sin(i / 7)) * 0.14
+      );
 
-    const draw = () => {
-      raf = requestAnimationFrame(draw);
-
+    /** Статичный кадр: пауза или нет спектра (без бесконечной анимации). */
+    const drawStatic = (spectrum: Uint8Array | null) => {
       const w = canvas.width;
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
 
-      // Canvas не понимает var(): читаем вычисленный цвет темы.
-      const cs = getComputedStyle(canvas);
-      const color =
-        cs.getPropertyValue("--visualizer-color").trim() ||
-        cs.getPropertyValue("--accent").trim() ||
-        "#6c8cff";
-
-      const spectrum = readVisualizerSpectrum();
-
-      if (!spectrum) {
-        // Данных нет: на паузе — спокойная заглушка, во время игры —
-        // тонкая линия, чтобы не выдавать выдуманный спектр за настоящий.
-        if (playingRef.current) {
-          ctx.globalAlpha = 0.18;
-          ctx.fillStyle = color;
-          ctx.fillRect(0, h / 2 - 1, w, 2);
-          ctx.globalAlpha = 1;
-        } else {
-          phase += 0.5;
-          ctx.globalAlpha = 0.22;
-          const idle = Array.from(
-            { length: 48 },
-            (_, i) => 0.06 + Math.abs(Math.sin(phase / 45 + i / 7)) * 0.14
-          );
-          drawBars(ctx, w, h, idle, color, style);
-          ctx.globalAlpha = 1;
-        }
+      if (spectrum) {
+        ctx.globalAlpha = 0.18;
+        ctx.fillStyle = color;
+        ctx.fillRect(0, h / 2 - 1, w, 2);
+        ctx.globalAlpha = 1;
         return;
       }
 
-      phase += 1;
+      ctx.globalAlpha = 0.22;
+      drawBars(ctx, w, h, idleBars(), color, style, null);
+      ctx.globalAlpha = 1;
+    };
 
-      // Верх спектра почти всегда тишина — берём нижние ~75%.
+    const drawLive = (spectrum: Uint8Array) => {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // Берём спектр до ~75% частот: выше — почти тишина.
       const usable = Math.floor(spectrum.length * 0.75);
       const count = Math.min(64, Math.max(24, Math.floor(w / (12 * dpr))));
 
       const target: number[] = [];
       for (let i = 0; i < count; i++) {
-        // Логарифмическое распределение: басы не съедают всю ширину.
         const from = Math.floor(Math.pow(i / count, 1.6) * usable);
         const to = Math.max(from + 1, Math.floor(Math.pow((i + 1) / count, 1.6) * usable));
         let peak = 0;
-        for (let j = from; j < to && j < usable; j++) peak = Math.max(peak, spectrum[j]);
+        for (let j = from; j < to && j < usable; j++) {
+          if (spectrum[j] > peak) peak = spectrum[j];
+        }
         target.push((peak / 255) ** 1.15);
       }
 
       if (bars.length !== count) bars = target.slice();
       for (let i = 0; i < count; i++) {
-        // Быстрый подъём, медленный спад — живо, но без дрожания.
         bars[i] += (target[i] - bars[i]) * (target[i] > bars[i] ? 0.5 : 0.16);
       }
 
-      drawBars(ctx, w, h, bars, color, style);
+      ensureGradient(w, h);
+      drawBars(ctx, w, h, bars, color, style, gradient);
     };
 
-    raf = requestAnimationFrame(draw);
-    return () => {
-      cancelAnimationFrame(raf);
-      observer.disconnect();
+    const tick = (now: number) => {
+      raf = 0;
+      if (disposed || !active || !playingRef.current) return;
+
+      if (now - lastDraw < 33) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      lastDraw = now;
+
+      const spectrum = readVisualizerSpectrum();
+      if (!spectrum) {
+        // Звук ещё не подключён или источник без CORS — рисуем
+        // статичную линию и изредка проверяем снова, без 60 fps.
+        drawStatic(null);
+        retryTimer = window.setTimeout(() => {
+          retryTimer = 0;
+          start();
+        }, 500);
+        return;
+      }
+
+      drawLive(spectrum);
+      raf = requestAnimationFrame(tick);
     };
-  }, [enabled, style]);
+
+    const start = () => {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      if (retryTimer) {
+        window.clearTimeout(retryTimer);
+        retryTimer = 0;
+      }
+      if (disposed || !active || !playingRef.current) {
+        drawStatic(readVisualizerSpectrum());
+        return;
+      }
+      lastDraw = performance.now() - 33;
+      raf = requestAnimationFrame(tick);
+    };
+
+    const resize = () => {
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(1, Math.round(rect.width * dpr));
+      const h = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width === w && canvas.height === h) return;
+      canvas.width = w;
+      canvas.height = h;
+      bars = [];
+      gradient = null;
+      if (!playingRef.current || !active) drawStatic(readVisualizerSpectrum());
+    };
+
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(canvas);
+
+    start();
+    const offActivity = subscribeWindowActive((next) => {
+      active = next;
+      if (active && playingRef.current) start();
+      else {
+        cancelAnimationFrame(raf);
+        raf = 0;
+        if (retryTimer) {
+          window.clearTimeout(retryTimer);
+          retryTimer = 0;
+        }
+        drawStatic(readVisualizerSpectrum());
+      }
+    });
+
+    // Смена темы/стиля может поменять --visualizer-color.
+    const themeObserver = new MutationObserver(() => {
+      readColor();
+      gradient = null;
+      if (!playingRef.current || !active) drawStatic(null);
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-style"],
+    });
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(raf);
+      if (retryTimer) window.clearTimeout(retryTimer);
+      observer.disconnect();
+      themeObserver.disconnect();
+      offActivity();
+    };
+  }, [enabled, style, height, isPlaying, currentTrack?.id]);
 
   if (!enabled || !currentTrack) return null;
 
@@ -152,31 +249,27 @@ export default function VisualizerCanvas() {
   );
 }
 
-/** Отрисовка спектра выбранным стилем. */
+/** Рисует столбики или волну спектра. */
 function drawBars(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   bars: number[],
   color: string,
-  style: "bars" | "mirror" | "wave"
+  style: "bars" | "mirror" | "wave",
+  gradient: CanvasGradient | null
 ) {
   const gap = Math.max(2, w * 0.002);
   const barW = Math.max(1, (w - gap * (bars.length + 1)) / bars.length);
   const pad = h * 0.1;
   const maxH = h - pad * 2;
 
-  // К низу цвет затухает — столбики не спорят с подписями трека.
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, color);
-  grad.addColorStop(1, withAlpha(ctx, color, 0.15));
-
-  const fill: string | CanvasGradient = style === "wave" ? color : grad;
+  const fill: string | CanvasGradient = style === "wave" ? color : gradient ?? color;
   ctx.fillStyle = fill;
   ctx.strokeStyle = fill;
 
   if (style === "wave") {
-    // Плавная линия по верхушкам — спокойный режим.
+    // Плавная линия по столбикам — дешевле скруглённых столбиков.
     ctx.beginPath();
     for (let i = 0; i < bars.length; i++) {
       const x = gap + i * (barW + gap) + barW / 2;
@@ -202,9 +295,9 @@ function drawBars(
   }
 }
 
-/** Переводит CSS-цвет в rgba с заданной прозрачностью. */
+/** Превращает CSS-цвет в rgba с прозрачностью. */
 function withAlpha(ctx: CanvasRenderingContext2D, color: string, alpha: number): string {
-  // #rgb / #rrggbb — самый частый случай у тем.
+  // #rgb / #rrggbb — самый частый случай.
   const hex = color.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
   if (hex) {
     let body = hex[1];
@@ -218,7 +311,8 @@ function withAlpha(ctx: CanvasRenderingContext2D, color: string, alpha: number):
   const rgb = color.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/);
   if (rgb) return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha})`;
 
-  // Прочее (например, oklch) — берём как есть: ctx поймёт сам.
+  // Другие форматы (например, oklch) — вернём как есть: canvas сам
+  // разберётся, а прозрачность здесь не критична.
   void ctx;
   return color;
 }

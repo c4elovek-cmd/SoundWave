@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "SoundWave",
-  "version": "0.6.29",
+  "version": "0.6.30",
   "identifier": "com.c4elovek.soundwave",
   "build": {
     "frontendDist": "../dist",
@@ -24,7 +24,7 @@
         "transparent": false,
         "shadow": false,
         "theme": "Dark",
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling"
       }
     ],
     "security": {

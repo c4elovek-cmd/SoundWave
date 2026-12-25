@@ -1,7 +1,7 @@
 import { WifiSlash, WifiHigh, ArrowClockwise, Folder } from "../../lib/icons";
 import { useNetworkStore } from "../../stores/networkStore";
-import { useAppStore } from "../../stores/appStore";
 import { usePlayerStore } from "../../stores/playerStore";
+import { useAppStore } from "../../stores/appStore";
 import { logAction } from "../../lib/actionLog";
 import "./OfflineBanner.css";
 
@@ -16,7 +16,8 @@ import "./OfflineBanner.css";
 export default function OfflineBanner() {
   const { isOnline, wasOffline, isChecking, checkConnectivity, outage } =
     useNetworkStore();
-  const { waitingForNetwork, currentTrack } = usePlayerStore();
+  const waitingForNetwork = usePlayerStore((s) => s.waitingForNetwork);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
 
   // Если всё хорошо и отключений не было — не рендерим.
   if (isOnline && !wasOffline) {

@@ -12,6 +12,7 @@ import "./stores/waveStore";
 import "./styles/global.css";
 import "material-symbols/rounded.css";
 import "./styles/icons.css";
+import "./styles/performance.css";
 
 // В Tauri интерфейс обращается к тому же window.electronAPI — мост ставим до
 // первого рендера, иначе первые вызовы уйдут в пустоту.

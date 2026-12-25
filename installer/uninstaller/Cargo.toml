@@ -1,6 +1,6 @@
 [package]
 name = "soundwave-uninstall"
-version = "0.6.29"
+version = "0.6.30"
 edition = "2021"
 description = "Удаление SoundWave"
 license = "MIT"

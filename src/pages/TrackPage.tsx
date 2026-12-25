@@ -26,7 +26,10 @@ export default function TrackPage({ trackId }: { trackId: number }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const { play, currentTrack, isPlaying, togglePlay } = usePlayerStore();
+  const play = usePlayerStore((s) => s.play);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
   const openArtist = useAppStore((s) => s.openArtist);
 
   useEffect(() => {

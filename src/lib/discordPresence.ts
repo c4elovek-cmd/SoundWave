@@ -73,7 +73,15 @@ export function pushDiscordPresence(): void {
     lastTrackId = null;
     listenedMs = 0;
     playingSince = null;
-    void window.electronAPI?.setDiscordPresence?.(null);
+    // Пока ничего не играет, оставляем спокойную активность с кнопкой
+    // «Скачать SoundWave» — она видна в Discord всё время, пока приложение
+    // открыто, а не только во время воспроизведения.
+    void window.electronAPI?.setDiscordPresence?.({
+      details: "SoundCloud в SoundWave",
+      state: "Слушай любимые треки",
+      smallText: "SoundWave",
+      buttons: DISCORD_BUTTONS,
+    });
     return;
   }
 
