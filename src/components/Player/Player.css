@@ -218,10 +218,9 @@
   border-radius: var(--radius-full);
   transform: scaleX(0);
   transform-origin: left center;
-  /* Шкала движется через композитор: ширина не пересчитывает layout. */
-  transition:
-    transform 260ms linear,
-    background var(--transition-fast);
+  /* Без CSS-транзиции: частые обновления прогресса не должны держать
+     анимационный слой и GPU занятыми постоянно. */
+  transition: background var(--transition-fast);
 }
 
 .progress-bar:hover .progress-bar-fill {

@@ -288,10 +288,10 @@
 
 .wave-progress span {
   display: block;
+  width: 0;
   height: 100%;
   border-radius: inherit;
   background: var(--accent);
-  transition: width 250ms linear;
 }
 
 .wave-now-actions {
