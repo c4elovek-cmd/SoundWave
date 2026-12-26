@@ -216,15 +216,15 @@ export default function VisualizerCanvas() {
       }
     });
 
-    // Смена темы/стиля может поменять --visualizer-color.
-    const themeObserver = new MutationObserver(() => {
+    // Смена класса на <html> может поменять --visualizer-color.
+    const colorObserver = new MutationObserver(() => {
       readColor();
       gradient = null;
       if (!playingRef.current || !active) drawStatic(null);
     });
-    themeObserver.observe(document.documentElement, {
+    colorObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "data-style"],
+      attributeFilter: ["class"],
     });
 
     return () => {
@@ -232,7 +232,7 @@ export default function VisualizerCanvas() {
       cancelAnimationFrame(raf);
       if (retryTimer) window.clearTimeout(retryTimer);
       observer.disconnect();
-      themeObserver.disconnect();
+      colorObserver.disconnect();
       offActivity();
     };
   }, [enabled, style, height, isPlaying, currentTrack?.id]);

@@ -6,8 +6,7 @@
    Загружается после night-console.css и переопределяет поверхности.
    ============================================================ */
 
-:root,
-[data-theme="dark"] {
+:root {
   --bg-base: #080b11;
   --bg-surface: rgba(20, 26, 36, 0.56);
   --bg-elevated: rgba(28, 35, 48, 0.62);
@@ -794,10 +793,8 @@
 
 .login-menu,
 .track-menu,
-.theme-menu,
 .queue-panel,
 .settings-modal,
-.theme-modal,
 .lyrics-panel {
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: var(--radius-console);
@@ -937,14 +934,12 @@ input[type="range"]::-webkit-slider-thumb {
   .queue-panel,
   .hero,
   .settings-modal,
-  .theme-modal,
   .lyrics-panel {
     background: #121821;
   }
 
   .login-menu,
   .track-menu,
-  .theme-menu,
   .update-banner {
     background: #171d29;
   }

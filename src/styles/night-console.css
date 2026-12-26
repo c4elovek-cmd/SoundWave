@@ -5,8 +5,7 @@
    задаёт токены и общие поверхности поверх остальных стилей.
    ============================================================ */
 
-:root,
-[data-theme="dark"] {
+:root {
   --bg-base: #0b0e12;
   --bg-surface: #11161c;
   --bg-elevated: #171d25;
@@ -783,7 +782,6 @@
 
 .login-menu,
 .track-menu,
-.theme-menu,
 .queue-panel {
   background: var(--bg-popover);
   border: 1px solid var(--border);

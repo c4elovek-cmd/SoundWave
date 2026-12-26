@@ -11,12 +11,10 @@ declare global {
   interface Window {
     electronAPI: {
       getConfig: () => Promise<{
-        theme: string;
         volume: number;
         loggedIn: boolean;
         version?: string;
       }>;
-      setTheme: (theme: string, base?: string) => Promise<boolean>;
       setVolume: (volume: number) => Promise<boolean>;
       openAuthWindow: () => Promise<boolean>;
       openRealLogin: () => Promise<boolean>;

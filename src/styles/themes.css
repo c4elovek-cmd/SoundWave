@@ -1,12 +1,13 @@
-/* CSS-переменные всех тем */
+/* CSS-переменные оформления.
+   Оформление одно: тёмная тема с фирменным оранжевым #ff5500.
+   Стилей и пользовательских тем больше нет — здесь только базовая
+   цветовая схема, радиусы, тени и тайминги переходов. */
 
-/* === ТЁМНАЯ ТЕМА (по умолчанию) — оранжевый акцент === */
-:root,
-[data-theme="dark"] {
+:root {
   --bg-base: #121212;
   --bg-surface: #181818;
   --bg-elevated: #232323;
-  /* Плотный фон всплывающих слоёв: меню, поповеры, тосты. */
+  /* Фон поповеров: меню, модалки, тосты. */
   --bg-popover: #232323;
   --bg-hover: #282828;
   --bg-active: #333333;
@@ -26,15 +27,13 @@
   --accent-subtle: rgba(255, 85, 0, 0.15);
   --accent-text: #140a05;
 
-  /* Глубина как иерархия: двухслойные тени — узкая контактная тень
-     (предмет «стоит» на поверхности) плюс широкий рассеянный ореол.
-     Тренд 2026: мягкий объём вместо плоских плашек и цветных гало. */
+  /* Глубина без шума: главный тон — узкая мягкая тень на близком
+     расстоянии (шёпот «стоит» на поверхности), дальше — привычная
+     кремовая тень. */
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2), 0 2px 8px rgba(0, 0, 0, 0.24);
   --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.24), 0 12px 32px rgba(0, 0, 0, 0.32);
   --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.28), 0 24px 56px rgba(0, 0, 0, 0.44);
 
-  /* Скругления-сквирклы: чуть крупнее «коробочных» — поверхность читается
-     мягче, но не превращается в пузырь. */
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 16px;
@@ -45,99 +44,6 @@
 
   --font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system,
     BlinkMacSystemFont, sans-serif;
-  /* Плавные фирменные кривые: быстрый разгон и мягкое торможение
-     (easeOutQuint-подобная). Возврат в исходное состояние без «щелчка». */
   --transition-fast: 180ms cubic-bezier(0.22, 1, 0.36, 1);
   --transition-base: 320ms cubic-bezier(0.22, 1, 0.36, 1);
-  /* Плавная смена цветов темы: фон, текст и границы мягко перетекают. */
-  --theme-fade: background-color 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    color 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 320ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* === СВЕТЛАЯ ТЕМА === */
-[data-theme="light"] {
-  --bg-base: #fafafa;
-  --bg-surface: #ffffff;
-  --bg-elevated: #f5f5f5;
-  --bg-popover: #f5f5f5;
-  --bg-hover: #ededed;
-  --bg-active: #e0e0e0;
-  --bg-scrollbar: #c0c0c0;
-  --bg-input: #f0f0f0;
-
-  --border: #e0e0e0;
-  --border-subtle: #ececec;
-
-  --text-primary: #1a1a1a;
-  --text-secondary: #666666;
-  --text-disabled: #9e9e9e;
-
-  --accent: #ff5500;
-  --accent-hover: #e64a00;
-  --accent-pressed: #cc4200;
-  --accent-subtle: rgba(255, 85, 0, 0.1);
-  --accent-text: #140a05;
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05), 0 2px 8px rgba(0, 0, 0, 0.08);
-  --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.07), 0 12px 32px rgba(0, 0, 0, 0.12);
-  --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.08), 0 24px 56px rgba(0, 0, 0, 0.16);
-}
-
-/* === ФИОЛЕТОВАЯ ТЕМА === */
-[data-theme="purple"] {
-  --bg-base: #0f0a1a;
-  --bg-surface: #181022;
-  --bg-elevated: #231538;
-  --bg-popover: #231538;
-  --bg-hover: #2d1c46;
-  --bg-active: #3d2660;
-  --bg-scrollbar: #4d3070;
-  --bg-input: #2a1a40;
-
-  --border: #3d2660;
-  --border-subtle: #2d1c46;
-
-  --text-primary: #ffffff;
-  --text-secondary: #b8a8d0;
-  --text-disabled: #6b5a80;
-
-  --accent: #a855f7;
-  --accent-hover: #c084fc;
-  --accent-pressed: #9333ea;
-  --accent-subtle: rgba(168, 85, 247, 0.15);
-  --accent-text: #140a05;
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32), 0 2px 8px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.38), 0 12px 32px rgba(0, 0, 0, 0.5);
-  --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.42), 0 24px 56px rgba(0, 0, 0, 0.6);
-}
-
-/* === ЗЕЛЁНАЯ ТЕМА === */
-[data-theme="green"] {
-  --bg-base: #0a1410;
-  --bg-surface: #0f1a14;
-  --bg-elevated: #15241c;
-  --bg-popover: #15241c;
-  --bg-hover: #1a2e24;
-  --bg-active: #224035;
-  --bg-scrollbar: #2d5040;
-  --bg-input: #1a2e24;
-
-  --border: #224035;
-  --border-subtle: #1a2e24;
-
-  --text-primary: #ffffff;
-  --text-secondary: #90b8a0;
-  --text-disabled: #507060;
-
-  --accent: #1db954;
-  --accent-hover: #1ed760;
-  --accent-pressed: #17a046;
-  --accent-subtle: rgba(29, 185, 84, 0.15);
-  --accent-text: #140a05;
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.32);
-  --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.32), 0 12px 32px rgba(0, 0, 0, 0.42);
-  --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.36), 0 24px 56px rgba(0, 0, 0, 0.52);
 }

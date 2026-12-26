@@ -112,7 +112,6 @@ function stateSnapshot() {
     user: simplifyUser(app.currentUser),
     loggedIn: app.isLoggedIn,
     view: app.view,
-    theme: app.theme,
     track: simplifyTrack(player.currentTrack),
     playing: player.isPlaying,
     position: Math.round(position * 10) / 10,

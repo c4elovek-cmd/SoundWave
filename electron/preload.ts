@@ -79,8 +79,6 @@ if (!isAppPage) {
   contextBridge.exposeInMainWorld("electronAPI", {
     // Конфигурация
     getConfig: () => ipcRenderer.invoke("get-config"),
-    setTheme: (theme: string, base?: string) =>
-      ipcRenderer.invoke("set-theme", theme, base ?? ""),
     setVolume: (volume: number) => ipcRenderer.invoke("set-volume", volume),
 
     // Авторизация

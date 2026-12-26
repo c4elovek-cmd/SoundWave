@@ -329,11 +329,6 @@
   animation: motion-pop-in var(--motion-duration-sm) var(--motion-ease-out);
 }
 
-.theme-menu {
-  transform-origin: bottom left;
-  animation: motion-pop-up var(--motion-duration-sm) var(--motion-ease-out);
-}
-
 .artist-more-menu {
   transform-origin: top right;
   animation: motion-pop-in var(--motion-duration-sm) var(--motion-ease-out);
@@ -346,20 +341,13 @@
   animation: motion-pop-out 160ms var(--motion-ease-out) forwards;
 }
 
-.theme-menu.closing {
-  pointer-events: none;
-  animation: motion-pop-up 160ms var(--motion-ease-out) reverse forwards;
-}
-
 /* --- Модалки, редактор темы, караоке ---------------------------------- */
 
-.settings-backdrop,
-.theme-modal-backdrop {
+.settings-backdrop {
   animation: motion-fade-in var(--motion-duration-sm) var(--motion-ease-out);
 }
 
-.settings-modal,
-.theme-modal {
+.settings-modal {
   transform-origin: center;
   animation: motion-modal-in var(--motion-duration-lg) var(--motion-ease-out);
 }
@@ -368,14 +356,9 @@
   animation: motion-fade-out 160ms var(--motion-ease-out) forwards;
 }
 
-.settings-backdrop.closing .settings-modal,
-.theme-modal-backdrop.closing .theme-modal {
+.settings-backdrop.closing .settings-modal {
   pointer-events: none;
   animation: motion-modal-out 180ms var(--motion-ease-out) forwards;
-}
-
-.theme-modal-backdrop.closing {
-  animation: motion-fade-out 160ms var(--motion-ease-out) forwards;
 }
 
 @keyframes motion-zoom-out {
@@ -462,12 +445,9 @@
 .section-more,
 .login-menu-item,
 .track-menu-item,
-.theme-menu-item,
 .settings-button,
 .settings-icon-btn,
 .settings-tabs button,
-.settings-style-card,
-.settings-theme-card,
 .settings-channel-item,
 .toast-action,
 .toast-close,
@@ -548,14 +528,8 @@
   .playlist-item:hover,
   .login-menu-item:hover,
   .track-menu-item:hover,
-  .theme-menu-item:hover,
   .artist-more-menu button:hover,
   .settings-channel-item:not(:disabled):hover {
-    scale: 1.015;
-  }
-
-  .settings-style-card:hover,
-  .settings-theme-card:hover {
     scale: 1.015;
   }
 
@@ -585,12 +559,9 @@
   .section-more:active,
   .login-menu-item:active,
   .track-menu-item:active,
-  .theme-menu-item:active,
   .artist-more-menu button:active,
   .settings-button:not(:disabled):active,
   .settings-tabs button:active,
-  .settings-style-card:active,
-  .settings-theme-card:active,
   .toast-action:active,
   .toast-close:active,
   .track-like:active,
@@ -628,9 +599,7 @@
 .window-animating .hero,
 .window-animating .login-menu,
 .window-animating .track-menu,
-.window-animating .theme-menu,
-.window-animating .settings-modal,
-.window-animating .theme-modal {
+.window-animating .settings-modal {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -665,10 +634,8 @@
   .lyrics-panel-inner,
   .login-menu,
   .track-menu,
-  .theme-menu,
   .artist-more-menu,
   .settings-modal,
-  .theme-modal,
   .karaoke-fs,
   .toast,
   .update-banner,
@@ -684,8 +651,7 @@
     animation-name: motion-fade-in;
   }
 
-  .settings-backdrop,
-  .theme-modal-backdrop {
+  .settings-backdrop {
     animation-name: motion-fade-in;
   }
 
@@ -695,13 +661,10 @@
   .lyrics-panel.closing .lyrics-panel-inner,
   .login-menu.closing,
   .track-menu.closing,
-  .theme-menu.closing,
   .artist-more-menu.closing,
   .toast.closing,
   .settings-backdrop.closing,
-  .theme-modal-backdrop.closing,
   .settings-backdrop.closing .settings-modal,
-  .theme-modal-backdrop.closing .theme-modal,
   .karaoke-fs.closing {
     animation-name: motion-fade-out;
   }

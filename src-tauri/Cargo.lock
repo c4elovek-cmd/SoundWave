@@ -3958,7 +3958,7 @@ dependencies = [
 
 [[package]]
 name = "soundwave"
-version = "0.6.32"
+version = "0.6.33"
 dependencies = [
  "axum",
  "base64 0.22.1",

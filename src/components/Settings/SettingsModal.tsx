@@ -20,7 +20,7 @@ import {
 } from "../../lib/icons";
 import { useAppStore } from "../../stores/appStore";
 import { usePlayerStore } from "../../stores/playerStore";
-import { DEFAULTS, useSettingsStore, UiStyle } from "../../stores/settingsStore";
+import { DEFAULTS, useSettingsStore } from "../../stores/settingsStore";
 import {
   BUILTIN_FONTS,
   CUSTOM_FONT_PREFIX,
@@ -29,14 +29,12 @@ import {
   registerFont,
   syncCustomFonts,
 } from "../../lib/fonts";
-import { BUILTIN_THEMES, CustomTheme, themeDataId } from "../../lib/themes";
 import {
   pushDiscordPresence,
   SOUNDWAVE_DOWNLOAD_BUTTON,
 } from "../../lib/discordPresence";
 import { withViewTransition } from "../../lib/viewTransition";
 import { showToast } from "../../stores/toastStore";
-import ThemeEditor from "../ThemeEditor/ThemeEditor";
 import "./SettingsModal.css";
 
 type TabId =
@@ -47,20 +45,6 @@ type TabId =
   | "network"
   | "api"
   | "about";
-
-const STYLES: {
-  id: UiStyle;
-  label: string;
-  hint: string;
-}[] = [
-  { id: "classic", label: "Классический", hint: "Оформление в духе Spotify" },
-  { id: "minimal", label: "Минимализм", hint: "Плоский дизайн, без теней" },
-  { id: "contrast", label: "Контрастная", hint: "Чёрный фон, чёткие границы" },
-  { id: "glass", label: "Глассморфизм", hint: "Полупрозрачные панели" },
-  { id: "threeD", label: "3D", hint: "Объём, тени и градиенты" },
-  { id: "bento", label: "Bento Grid", hint: "Модульная сетка плитками" },
-  { id: "md3", label: "Material Design 3", hint: "Тональные поверхности и мягкие радиусы" },
-];
 
 const TABS: { id: TabId; label: string; icon: typeof Gear }[] = [
   { id: "appearance", label: "Внешний вид", icon: PaintBrush },
@@ -130,12 +114,6 @@ export default function SettingsModal() {
     setClosing(true);
     window.setTimeout(closeSettings, 190);
   };
-  const theme = useAppStore((s) => s.theme);
-  const setTheme = useAppStore((s) => s.setTheme);
-  const customThemes = useAppStore((s) => s.customThemes);
-  const saveCustomTheme = useAppStore((s) => s.saveCustomTheme);
-  const deleteCustomTheme = useAppStore((s) => s.deleteCustomTheme);
-
   const settings = useSettingsStore();
   const setSetting = useSettingsStore((s) => s.set);
   const setCustomFonts = useSettingsStore((s) => s.setCustomFonts);
@@ -190,7 +168,6 @@ export default function SettingsModal() {
     },
     title: `${label} — средняя кнопка мыши: вернуть по умолчанию`,
   });
-  const [themeEditor, setThemeEditor] = useState<"new" | CustomTheme | null>(null);
   const [tokenVisible, setTokenVisible] = useState(false);
   const [copied, setCopied] = useState(false);
   const [apiInfo, setApiInfo] = useState<{
@@ -460,94 +437,6 @@ export default function SettingsModal() {
       case "appearance":
         return (
           <>
-            <div className="settings-section">
-              {/* Средняя кнопка мыши — вернуть стандартную тему */}
-              <h3
-                onAuxClick={(e) => {
-                  if (e.button !== 1) return;
-                  e.preventDefault();
-                  if (theme === "dark") return;
-                  setTheme("dark");
-                  showToast({ title: "Тема — тёмная (по умолчанию)", kind: "info" });
-                }}
-                title="Средняя кнопка мыши: вернуть тему по умолчанию"
-              >
-                Тема
-              </h3>
-              <div className="settings-theme-grid">
-                {BUILTIN_THEMES.map((item) => (
-                  <button
-                    key={item.id}
-                    className={`settings-theme-card ${theme === item.id ? "active" : ""}`}
-                    onClick={() => setTheme(item.id)}
-                  >
-                    <span
-                      className="settings-theme-dot"
-                      style={{ background: item.accent }}
-                    />
-                    <span>{item.label}</span>
-                    {theme === item.id && <Check size={15} weight="bold" />}
-                  </button>
-                ))}
-
-                {customThemes.map((item) => {
-                  const id = themeDataId(item);
-                  return (
-                    <div key={item.id} className="settings-theme-card custom">
-                      <button
-                        className="settings-theme-main"
-                        onClick={() => setTheme(id)}
-                      >
-                        <span
-                          className="settings-theme-dot"
-                          style={{ background: item.accent }}
-                        />
-                        <span>{item.name}</span>
-                        {theme === id && <Check size={15} weight="bold" />}
-                      </button>
-                      <button
-                        className="settings-theme-remove"
-                        onClick={() => deleteCustomTheme(item.id)}
-                        title="Удалить тему"
-                      >
-                        <Trash size={14} />
-                      </button>
-                    </div>
-                  );
-                })}
-
-                <button
-                  className="settings-theme-card add"
-                  onClick={() => setThemeEditor("new")}
-                >
-                  <Plus size={15} />
-                  Своя тема
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-section">
-              <h3>Стиль оформления</h3>
-              <div className="settings-style-grid">
-                {STYLES.map((item) => (
-                  <button
-                    key={item.id}
-                    className={`settings-style-card ${settings.style === item.id ? "active" : ""}`}
-                    onClick={() => setSetting("style", item.id)}
-                    {...middleReset("Стиль оформления", "style")}
-                  >
-                    <span className={`settings-style-preview ${item.id}`}>
-                      <span />
-                      <span />
-                      <span />
-                    </span>
-                    <span className="settings-style-name">{item.label}</span>
-                    <span className="settings-style-hint">{item.hint}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <div className="settings-section">
               <h3>Интерфейс</h3>
 
@@ -1591,21 +1480,6 @@ export default function SettingsModal() {
           </div>
         </div>
       </div>
-
-      {themeEditor && (
-        <ThemeEditor
-          initial={themeEditor === "new" ? undefined : themeEditor}
-          onSave={(nextTheme) => {
-            saveCustomTheme(nextTheme);
-            setThemeEditor(null);
-          }}
-          onDelete={(id) => {
-            deleteCustomTheme(id);
-            setThemeEditor(null);
-          }}
-          onClose={() => setThemeEditor(null)}
-        />
-      )}
     </div>,
     document.body
   );

@@ -1,27 +1,11 @@
 import { create } from "zustand";
 import { SCUser, SCTrack, SCPlaylist } from "../types/soundcloud";
-import {
-  CustomTheme,
-  applyTheme,
-  loadCustomThemes,
-  saveCustomThemes,
-  themeBase,
-  themeDataId,
-} from "../lib/themes";
 import { logAction } from "../lib/actionLog";
 import { withViewTransition } from "../lib/viewTransition";
 
-export type Theme = string;
 export type View = "home" | "wave" | "search" | "library" | "likes" | "uploads" | "playlist" | "downloads" | "artist" | "track";
 
 interface AppState {
-  // Тема
-  theme: Theme;
-  customThemes: CustomTheme[];
-  setTheme: (t: Theme) => void;
-  saveCustomTheme: (theme: CustomTheme) => void;
-  deleteCustomTheme: (id: string) => void;
-
   // Текущий вид
   view: View;
   setView: (v: View) => void;
@@ -125,38 +109,6 @@ function saveCachedLikedTracks(tracks: SCTrack[]): void {
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
-  theme: "dark",
-  customThemes: loadCustomThemes(),
-
-  setTheme: (theme) => {
-    logAction("theme", { theme });
-    applyTheme(theme, get().customThemes);
-    window.electronAPI?.setTheme(theme, themeBase(theme, get().customThemes));
-    set({ theme });
-  },
-
-  saveCustomTheme: (theme) => {
-    const themes = get().customThemes;
-    const exists = themes.some((item) => item.id === theme.id);
-    const next = exists
-      ? themes.map((item) => (item.id === theme.id ? theme : item))
-      : [...themes, theme];
-
-    saveCustomThemes(next);
-    set({ customThemes: next });
-    get().setTheme(themeDataId(theme));
-  },
-
-  deleteCustomTheme: (id) => {
-    const next = get().customThemes.filter((theme) => theme.id !== id);
-    saveCustomThemes(next);
-    set({ customThemes: next });
-
-    if (get().theme === `custom:${id}`) {
-      get().setTheme("dark");
-    }
-  },
-
   view: "home",
   setView: (view) => {
     logAction("view", { view });

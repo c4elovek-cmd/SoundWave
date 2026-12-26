@@ -47,10 +47,8 @@
 /* Попапы, меню, модалки и плашки — тоже почти непрозрачные. */
 .login-menu,
 .track-menu,
-.theme-menu,
 .download-path-menu,
 .settings-modal,
-.theme-modal,
 .queue-panel,
 .lyrics-panel,
 .update-banner {

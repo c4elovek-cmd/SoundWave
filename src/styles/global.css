@@ -1,5 +1,4 @@
 @import "./themes.css";
-@import "./styles.css";
 @import "./night-console.css";
 @import "./liquid-glass.css";
 @import "./motion.css";
@@ -46,42 +45,6 @@ button {
   transition: none !important;
   animation: none !important;
 }
-
-/* Мягкая смена темы: крупные поверхности и текст перетекают
-   в новые цвета вместо мгновенной подмены. Элементы со своими
-   transition-правилами это не задевает — свойство цветов у них
-   и так анимируется. */
-.theme-fade,
-.theme-fade #root,
-.theme-fade .app-shell,
-.theme-fade .app-main,
-.theme-fade .content-scroll,
-.theme-fade .top-bar,
-.theme-fade .sidebar,
-.theme-fade .player-bar,
-.theme-fade .settings-modal,
-.theme-fade .queue-panel {
-  transition:
-    background-color 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    color 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 320ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .theme-fade,
-  .theme-fade #root,
-  .theme-fade .app-shell,
-  .theme-fade .app-main,
-  .theme-fade .content-scroll,
-  .theme-fade .top-bar,
-  .theme-fade .sidebar,
-  .theme-fade .player-bar,
-  .theme-fade .settings-modal,
-  .theme-fade .queue-panel {
-    transition: none;
-  }
-}
-
 /* Окно скрыто или в фоне — анимации на паузе, CPU не тратится. */
 .app-hidden *,
 .app-hidden *::before,

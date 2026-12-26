@@ -120,7 +120,6 @@
   justify-content: center;
 }
 
-/* Меню выбора темы живёт в ThemeMenu.css — оно рендерится в портале. */
 
 .sidebar-divider {
   height: 1px;

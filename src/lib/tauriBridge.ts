@@ -119,13 +119,10 @@ export function createTauriBridge(): Window["electronAPI"] {
     // --- Настройки ---
     getConfig: () =>
       invoke<{
-        theme: string;
         volume: number;
         loggedIn: boolean;
         version?: string;
       }>("get_config"),
-    setTheme: (theme: string, base?: string) =>
-      invoke<boolean>("set_theme", { theme, base: base ?? "" }),
     setVolume: (volume: number) => invoke<boolean>("set_volume", { volume }),
 
     // --- Авторизация ---

@@ -64,7 +64,6 @@ log.info("SoundWave запущен");
 const store = new Store({
   name: "soundwave-config",
   defaults: {
-    theme: "dark",
     volume: 0.8,
     windowBounds: { width: 1280, height: 800 },
     loggedIn: false,
@@ -2918,22 +2917,10 @@ function applyChannelFeed(channel: string): void {
 function setupIPC() {  // Получить сохранённые настройки
   ipcMain.handle("get-config", () => {
     return {
-      theme: store.get("theme"),
       volume: store.get("volume"),
       loggedIn: store.get("loggedIn"),
       version: app.getVersion(),
     };
-  });
-
-  // Сохранить тему
-  ipcMain.handle("set-theme", (_event, theme: string, base?: string) => {
-    setStore("theme", theme);
-    // Фон окна оставляем прозрачным: скруглённые углы рисует .app-shell,
-    // и за ними видно рабочий стол. Непрозрачный фон закрыл бы углы.
-    if (base && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setBackgroundColor("#00000000");
-    }
-    return true;
   });
 
   // Сохранить громкость

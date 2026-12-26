@@ -185,13 +185,13 @@ export default function App() {
   // Настройки внешнего вида: анимации, плотность и стиль оформления.
   useEffect(() => {
     const apply = () => {
+      // Оформление фиксированное: пользовательских тем и стилей больше нет.
       const settings = useSettingsStore.getState();
       document.documentElement.classList.toggle("no-animations", !settings.animations);
       document.documentElement.classList.toggle(
         "density-compact",
         settings.density === "compact"
       );
-      document.documentElement.dataset.style = settings.style;
     };
 
     apply();
@@ -452,10 +452,6 @@ export default function App() {
     if (!window.electronAPI) return;
 
     window.electronAPI.getConfig().then((cfg) => {
-      // Восстанавливаем тему (включая сохранённую кастомную)
-      const savedTheme = typeof cfg.theme === "string" && cfg.theme ? cfg.theme : "dark";
-      useAppStore.getState().setTheme(savedTheme);
-
       // Версия и оболочка — для надписи по центру тайтбара.
       useAppStore
         .getState()

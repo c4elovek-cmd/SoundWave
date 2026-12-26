@@ -186,8 +186,6 @@ fn get_config(app: tauri::AppHandle) -> Value {
     let pick = |key: &str| config.get(key).cloned().unwrap_or(Value::Null);
 
     serde_json::json!({
-        "theme": pick("theme"),
-        "baseTheme": pick("baseTheme"),
         "volume": pick("volume"),
         "loggedIn": false,
         "version": app.package_info().version.to_string(),
@@ -201,7 +199,6 @@ fn get_config(app: tauri::AppHandle) -> Value {
 #[tauri::command]
 fn set_config_value(key: String, value: Value) -> Result<(), String> {
     match key.as_str() {
-        "theme" | "baseTheme" if value.is_string() => config::set_value(&key, value),
         "volume" if value.as_f64().is_some() => config::set_value(&key, value),
         "closeToTray" | "agentApiEnabled" | "actionLog"
             if value.is_boolean() =>
@@ -210,16 +207,6 @@ fn set_config_value(key: String, value: Value) -> Result<(), String> {
         }
         _ => Err(format!("Ключ настройки «{key}» недоступен для записи")),
     }
-}
-
-/// Тема оформления.
-#[tauri::command]
-fn set_theme(theme: String, base: String) -> Result<bool, String> {
-    config::set_value("theme", Value::String(theme))?;
-    if !base.is_empty() {
-        config::set_value("baseTheme", Value::String(base))?;
-    }
-    Ok(true)
 }
 
 /// Громкость плеера.
@@ -3065,7 +3052,6 @@ pub fn run() {
             get_config,
             set_config_value,
             set_close_to_tray,
-            set_theme,
             set_volume,
             open_external,
             log_action,

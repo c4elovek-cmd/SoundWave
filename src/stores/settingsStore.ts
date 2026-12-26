@@ -2,7 +2,6 @@ import { create } from "zustand";
 
 export type Density = "comfortable" | "compact";
 export type RepeatSetting = "off" | "all" | "one";
-export type UiStyle = "classic" | "minimal" | "contrast" | "glass" | "threeD" | "bento" | "md3";
 /** Как подсвечивается текст в караоке: по буквам, по слогам или словами целиком. */
 export type KaraokeMode = "letters" | "syllables" | "words";
 
@@ -26,7 +25,6 @@ export interface SettingsValues {
   // Внешний вид
   animations: boolean;
   density: Density;
-  style: UiStyle;
   sidebarCollapsed: boolean;
 
   // Текст и караоке
@@ -93,7 +91,6 @@ export interface SettingsValues {
 export const DEFAULTS: SettingsValues = {
   animations: true,
   density: "comfortable",
-  style: "classic",
   sidebarCollapsed: false,
 
   lyricsFont: "sans",
@@ -201,7 +198,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     persist({
       animations: state.animations,
       density: state.density,
-      style: state.style,
       sidebarCollapsed: state.sidebarCollapsed,
       lyricsFont: state.lyricsFont,
       lyricsFontSize: state.lyricsFontSize,

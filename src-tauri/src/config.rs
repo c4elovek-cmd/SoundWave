@@ -33,8 +33,6 @@ fn config_path() -> PathBuf {
 /// Значения по умолчанию — совпадают с Electron-версией.
 fn defaults() -> Value {
     serde_json::json!({
-        "theme": "dark",
-        "baseTheme": "",
         "volume": 0.8,
         "discordEnabled": false,
         "discordClientId": "1562164443893211307",

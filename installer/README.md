@@ -46,7 +46,7 @@ pwsh -NoProfile -File installer/build.ps1 -SkipAppBuild
 ## Тихая установка
 
 ```powershell
-SoundWave-Setup-0.6.32.exe --silent [--dir "D:\Apps\SoundWave"] [--no-desktop] [--no-menu]
+SoundWave-Setup-0.6.33.exe --silent [--dir "D:\Apps\SoundWave"] [--no-desktop] [--no-menu]
 ```
 
 ## Удаление
